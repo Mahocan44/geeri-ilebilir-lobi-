@@ -1,0 +1,1665 @@
+import React, { useState, useEffect, useRef } from 'react';
+import { 
+  auth, 
+  db, 
+  googleProvider, 
+  signInWithPopup, 
+  signOut, 
+  onAuthStateChanged, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  collection, 
+  query, 
+  orderBy, 
+  onSnapshot, 
+  addDoc, 
+  serverTimestamp, 
+  where,
+  or,
+  deleteDoc,
+  updateDoc,
+  arrayUnion,
+  arrayRemove,
+  User,
+  handleFirestoreError,
+  OperationType
+} from './firebase';
+import { UserProfile, Room, Message, Invitation, Friendship, PrivateMessage, GameType } from './types';
+import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2 } from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import TombalaGame from './components/TombalaGame';
+import { KatilKimGame } from './components/KatilKimGame';
+import BattleshipGame from './components/BattleshipGame';
+import { SesliPistGame } from './components/SesliPistGame';
+import { TriviaGame } from './components/TriviaGame';
+import { TwentyOneGame } from './components/TwentyOneGame';
+import { KingdomBattleGame } from './components/KingdomBattleGame';
+import { FarmGame } from './components/FarmGame';
+import RoomSettingsModal from './components/RoomSettingsModal';
+import { AccessibilitySettingsModal } from './components/AccessibilitySettingsModal';
+import { ProfileStatsSection } from './components/ProfileStatsSection';
+import VoiceChatBar from './components/VoiceChatBar';
+import { announce as globalAnnounce, getChatTtsEnabled } from './lib/announcer';
+import { soundEffects } from './lib/soundEffects';
+import { recordUserGameResult, calculateStatsSummary } from './lib/userStats';
+import { requestBotAIComment, speakAsBot } from './lib/botAiService';
+
+export default function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [rooms, setRooms] = useState<Room[]>([]);
+  const [allUsers, setAllUsers] = useState<UserProfile[]>([]);
+  const [invitations, setInvitations] = useState<Invitation[]>([]);
+  const [friendships, setFriendships] = useState<Friendship[]>([]);
+  const [allPrivateMessages, setAllPrivateMessages] = useState<PrivateMessage[]>([]);
+  const [activeRoom, setActiveRoom] = useState<Room | null>(null);
+  const [activeFriend, setActiveFriend] = useState<UserProfile | null>(null);
+  const [currentView, setCurrentView] = useState<'lobby' | 'friends' | 'profile'>('lobby');
+  const [messages, setMessages] = useState<Message[]>([]);
+  const [newMessage, setNewMessage] = useState('');
+  const [newPrivateMessage, setNewPrivateMessage] = useState('');
+  const [newRoomName, setNewRoomName] = useState('');
+  const [newRoomGameType, setNewRoomGameType] = useState<GameType>('Genel');
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
+  const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
+  const [isInvitationsOpen, setIsInvitationsOpen] = useState(false);
+  const [isAccessibilityModalOpen, setIsAccessibilityModalOpen] = useState(false);
+  const [searchTerm, setSearchTerm] = useState('');
+  const [announcement, setAnnouncement] = useState('');
+  const announceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  const announce = (msg: string) => {
+    if (announceTimeoutRef.current) clearTimeout(announceTimeoutRef.current);
+    setAnnouncement(msg);
+    globalAnnounce(msg, 'polite');
+    announceTimeoutRef.current = setTimeout(() => setAnnouncement(''), 3000);
+  };
+  const chatEndRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (firebaseUser) {
+        setUser(firebaseUser);
+        const userDoc = doc(db, 'users', firebaseUser.uid);
+        await setDoc(userDoc, {
+          uid: firebaseUser.uid,
+          displayName: firebaseUser.displayName || 'İsimsiz Oyuncu',
+          photoURL: firebaseUser.photoURL || '',
+          email: firebaseUser.email || '',
+          lastSeen: serverTimestamp()
+        }, { merge: true });
+        announce('Giriş yapıldı. Hoş geldiniz, ' + (firebaseUser.displayName || 'Oyuncu'));
+      } else {
+        setUser(null);
+        setActiveRoom(null);
+        announce('Çıkış yapıldı.');
+      }
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const roomsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Room));
+      setRooms(roomsData);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'rooms');
+      console.error('Rooms snapshot error:', error);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  useEffect(() => {
+    if (activeRoom) {
+      const updatedRoom = rooms.find(r => r.id === activeRoom.id);
+      if (updatedRoom) {
+        if (JSON.stringify(updatedRoom) !== JSON.stringify(activeRoom)) {
+          setActiveRoom(updatedRoom);
+        }
+      } else {
+        setActiveRoom(null);
+        announce('Bulunduğunuz oda kapatıldı.');
+      }
+    }
+  }, [rooms, activeRoom]);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(collection(db, 'users'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const usersData = snapshot.docs.map(doc => doc.data() as UserProfile);
+      setAllUsers(usersData);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'users');
+      console.error('Users snapshot error:', error);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  // Listen for game completion in active room and automatically record stats
+  const recordedGameSessionRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!user || !activeRoom) {
+      recordedGameSessionRef.current = null;
+      return;
+    }
+
+    const { gameType, id: roomId, name: roomName } = activeRoom;
+    let isFinished = false;
+    let isWon = false;
+    let sessionId = '';
+
+    if (gameType === 'Tombala' && activeRoom.tombalaState?.tombalaWinner) {
+      isFinished = true;
+      const winnerName = activeRoom.tombalaState.tombalaWinner;
+      const myDisplayName = user.displayName || 'Oyuncu';
+      isWon = winnerName === myDisplayName || winnerName === user.uid;
+      sessionId = `tombala_${roomId}_${winnerName}`;
+    } else if (gameType === 'Katil Kim' && activeRoom.katilKimState?.phase === 'finished') {
+      isFinished = true;
+      const winnerSide = activeRoom.katilKimState.winner;
+      sessionId = `katilkim_${roomId}_${winnerSide}_${activeRoom.katilKimState.dayCount}`;
+      isWon = false; // base played stat
+    } else if (gameType === 'Amiral Batti' && activeRoom.battleshipState?.phase === 'finished') {
+      isFinished = true;
+      const winnerId = activeRoom.battleshipState.winner;
+      isWon = winnerId === user.uid;
+      sessionId = `battleship_${roomId}_${winnerId}`;
+    } else if (gameType === 'Sesli Pist' && activeRoom.sesliPistState?.status === 'finished') {
+      isFinished = true;
+      const winnerId = activeRoom.sesliPistState.winner;
+      isWon = winnerId === user.uid;
+      sessionId = `seslipist_${roomId}_${winnerId}`;
+    } else if (gameType === 'Bilgi Yarisi' && activeRoom.triviaState?.stage === 'game_finished') {
+      isFinished = true;
+      const winnerIds = activeRoom.triviaState.winnerIds || [];
+      isWon = winnerIds.includes(user.uid);
+      sessionId = `trivia_${roomId}_${activeRoom.triviaState.totalQuestions}`;
+    }
+
+    if (isFinished && sessionId && recordedGameSessionRef.current !== sessionId) {
+      recordedGameSessionRef.current = sessionId;
+      recordUserGameResult(user.uid, gameType, isWon, sessionId, roomName);
+    }
+  }, [user, activeRoom]);
+
+  const prevActiveRoomIdRef = useRef<string | null>(null);
+  const prevRoomPlayersRef = useRef<string[]>([]);
+  const prevRoomBotsRef = useRef<string[]>([]);
+
+  useEffect(() => {
+    if (!activeRoom) {
+      prevActiveRoomIdRef.current = null;
+      prevRoomPlayersRef.current = [];
+      prevRoomBotsRef.current = [];
+      return;
+    }
+
+    const currentPlayers = activeRoom.players || [];
+    const currentBots = activeRoom.botIds || [];
+
+    // If switching or entering room fresh, record initial members without false announcement
+    if (prevActiveRoomIdRef.current !== activeRoom.id) {
+      prevActiveRoomIdRef.current = activeRoom.id;
+      prevRoomPlayersRef.current = currentPlayers;
+      prevRoomBotsRef.current = currentBots;
+      return;
+    }
+
+    // Check new human players joining
+    const newlyJoined = currentPlayers.filter(id => !prevRoomPlayersRef.current.includes(id));
+    newlyJoined.forEach(playerId => {
+      if (playerId !== user?.uid) {
+        const found = allUsers.find(u => u.uid === playerId);
+        const name = found?.displayName || (activeRoom.createdBy === playerId ? activeRoom.creatorName : 'Bir oyuncu');
+        globalAnnounce(`${name} masaya giriş yaptı.`, 'assertive');
+        soundEffects.playJoin();
+      }
+    });
+
+    // Check human players leaving
+    const leftPlayers = prevRoomPlayersRef.current.filter(id => !currentPlayers.includes(id));
+    leftPlayers.forEach(playerId => {
+      if (playerId !== user?.uid) {
+        const found = allUsers.find(u => u.uid === playerId);
+        const name = found?.displayName || 'Bir oyuncu';
+        globalAnnounce(`${name} masadan ayrıldı.`, 'polite');
+        soundEffects.playLeave();
+      }
+    });
+
+    // Check bots added
+    const newlyAddedBots = currentBots.filter(id => !prevRoomBotsRef.current.includes(id));
+    newlyAddedBots.forEach(botId => {
+      const botName = activeRoom.botNames?.[botId] || `Bot ${botId.split('_')[1]}`;
+      globalAnnounce(`${botName} masaya eklendi.`, 'polite');
+    });
+
+    prevRoomPlayersRef.current = currentPlayers;
+    prevRoomBotsRef.current = currentBots;
+  }, [activeRoom, allUsers, user?.uid]);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(
+      collection(db, 'invitations'), 
+      or(where('toId', '==', user.uid), where('fromId', '==', user.uid)),
+      orderBy('timestamp', 'desc')
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const invitesData = snapshot.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Invitation))
+        .filter(inv => inv.toId === user.uid && inv.status === 'pending');
+      setInvitations(invitesData);
+      if (invitesData.length > 0) {
+        announce(`Yeni bir oyun davetiniz var: ${invitesData[0].roomName}`);
+      }
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'invitations');
+      console.error('Invitations snapshot error:', error);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  useEffect(() => {
+    if (!user) return;
+    const q = query(
+      collection(db, 'friendships'),
+      or(where('user1Id', '==', user.uid), where('user2Id', '==', user.uid))
+    );
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const friendsData = snapshot.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Friendship));
+      setFriendships(friendsData);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'friendships');
+      console.error('Friendships snapshot error:', error);
+    });
+    return () => unsubscribe();
+  }, [user]);
+
+  const prevPrivateMessageIdsRef = useRef<Set<string>>(new Set());
+  const initialPrivateMessagesLoadedRef = useRef<boolean>(false);
+
+  // Global private messages subscription for the authenticated user
+  useEffect(() => {
+    if (!user) {
+      setAllPrivateMessages([]);
+      prevPrivateMessageIdsRef.current = new Set();
+      initialPrivateMessagesLoadedRef.current = false;
+      return;
+    }
+
+    const q = query(
+      collection(db, 'privateMessages'), 
+      or(where('fromId', '==', user.uid), where('toId', '==', user.uid)),
+      orderBy('timestamp', 'asc')
+    );
+
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const msgsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as PrivateMessage));
+      setAllPrivateMessages(msgsData);
+
+      // Real-time audio and screen reader announcement for new private messages
+      if (initialPrivateMessagesLoadedRef.current) {
+        const newlyReceived = msgsData.filter(m => !prevPrivateMessageIdsRef.current.has(m.id) && m.toId === user.uid);
+        newlyReceived.forEach(msg => {
+          const sender = allUsers.find(u => u.uid === msg.fromId);
+          const senderName = sender?.displayName || 'Bir kullanıcı';
+          announce(`${senderName} size özel bir mesaj gönderdi: "${msg.text}"`);
+          soundEffects.playJoin();
+        });
+      } else {
+        initialPrivateMessagesLoadedRef.current = true;
+      }
+
+      prevPrivateMessageIdsRef.current = new Set(msgsData.map(m => m.id));
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'privateMessages');
+      console.error('Private messages snapshot error:', error);
+    });
+
+    return () => unsubscribe();
+  }, [user?.uid, allUsers]);
+
+  const markMessagesAsReadFromUser = async (senderUid: string) => {
+    if (!user) return;
+    const unreadFromSender = allPrivateMessages.filter(m => m.toId === user.uid && m.fromId === senderUid && !m.read);
+    for (const msg of unreadFromSender) {
+      try {
+        await updateDoc(doc(db, 'privateMessages', msg.id), { read: true });
+      } catch (err) {
+        handleFirestoreError(err, OperationType.UPDATE, `privateMessages/${msg.id}`);
+        console.error('Error marking private message as read:', err);
+      }
+    }
+  };
+
+  const openPrivateChatWithUser = (targetUser: UserProfile) => {
+    setActiveFriend(targetUser);
+    setCurrentView('friends');
+    markMessagesAsReadFromUser(targetUser.uid);
+    announce(`${targetUser.displayName} ile özel sohbet açıldı.`);
+  };
+
+  // Auto mark messages as read when activeFriend is open in friends view
+  useEffect(() => {
+    if (activeFriend && currentView === 'friends' && user) {
+      markMessagesAsReadFromUser(activeFriend.uid);
+    }
+  }, [activeFriend?.uid, currentView, allPrivateMessages, user?.uid]);
+
+  const prevMessagesCountRef = useRef<number>(0);
+  const initialMessagesLoadedRef = useRef<boolean>(false);
+
+  useEffect(() => {
+    if (!activeRoom) {
+      initialMessagesLoadedRef.current = false;
+      prevMessagesCountRef.current = 0;
+      return;
+    }
+    initialMessagesLoadedRef.current = false;
+    prevMessagesCountRef.current = 0;
+
+    const q = query(collection(db, 'rooms', activeRoom.id, 'messages'), orderBy('timestamp', 'asc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const messagesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Message));
+      setMessages(messagesData);
+      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+
+      // Chat TTS: Read new incoming messages from other players aloud
+      if (initialMessagesLoadedRef.current) {
+        if (messagesData.length > prevMessagesCountRef.current) {
+          const newMsgs = messagesData.slice(prevMessagesCountRef.current);
+          newMsgs.forEach(msg => {
+            if (msg.senderId !== user?.uid) {
+              if (getChatTtsEnabled()) {
+                globalAnnounce(`${msg.senderName} mesaj yazdı: ${msg.text}`, 'polite');
+              }
+            }
+          });
+        }
+      } else {
+        initialMessagesLoadedRef.current = true;
+      }
+      prevMessagesCountRef.current = messagesData.length;
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, `rooms/${activeRoom.id}/messages`);
+      console.error('Messages snapshot error:', error);
+    });
+    return () => unsubscribe();
+  }, [activeRoom?.id, user?.uid]);
+
+  const handleLogin = async () => {
+    try {
+      await signInWithPopup(auth, googleProvider);
+    } catch (error) {
+      console.error('Giriş hatası:', error);
+      announce('Giriş yapılamadı. Lütfen tekrar deneyin.');
+    }
+  };
+
+  const handleLogout = async () => {
+    if (activeRoom && user) {
+      if (activeRoom.createdBy === user.uid) {
+        try {
+          await deleteDoc(doc(db, 'rooms', activeRoom.id));
+        } catch (error) {
+          console.error('Oda silme hatası:', error);
+        }
+      } else {
+        try {
+          await updateDoc(doc(db, 'rooms', activeRoom.id), {
+            players: arrayRemove(user.uid)
+          });
+        } catch (error) {
+          console.error('Odadan ayrılma hatası:', error);
+        }
+      }
+    }
+    await signOut(auth);
+  };
+
+  const createRoom = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newRoomName.trim() || !user) return;
+    try {
+      const roomData = {
+        name: newRoomName,
+        gameType: newRoomGameType,
+        createdBy: user.uid,
+        creatorName: user.displayName || 'Oyuncu',
+        createdAt: serverTimestamp(),
+        status: 'waiting',
+        players: [user.uid]
+      };
+      const docRef = await addDoc(collection(db, 'rooms'), roomData);
+      setNewRoomName('');
+      setNewRoomGameType('Genel');
+      setIsCreatingRoom(false);
+      setActiveRoom({ id: docRef.id, ...roomData } as Room);
+      announce(`${newRoomName} odası oluşturuldu ve giriş yapıldı.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'rooms');
+      announce('Oda oluşturulamadı. Lütfen yetkilerinizi kontrol edin.');
+    }
+  };
+
+  const joinRoom = async (room: Room) => {
+    if (activeRoom && activeRoom.id !== room.id && user) {
+      if (activeRoom.createdBy === user.uid) {
+        try {
+          await deleteDoc(doc(db, 'rooms', activeRoom.id));
+        } catch (error) {
+          console.error('Oda silme hatası:', error);
+        }
+      } else {
+        try {
+          await updateDoc(doc(db, 'rooms', activeRoom.id), {
+            players: arrayRemove(user.uid)
+          });
+        } catch (error) {
+          console.error('Odadan ayrılma hatası:', error);
+        }
+      }
+    }
+    
+    if (user && !room.players.includes(user.uid)) {
+      try {
+        await updateDoc(doc(db, 'rooms', room.id), {
+          players: arrayUnion(user.uid)
+        });
+      } catch (error) {
+        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
+        console.error('Odaya katılma hatası:', error);
+      }
+    }
+    
+    setActiveRoom(room);
+    announce(`${room.name} odasına giriş yapıldı.`);
+  };
+
+  const leaveRoom = async () => {
+    if (activeRoom && user) {
+      if (activeRoom.createdBy === user.uid) {
+        try {
+          await deleteDoc(doc(db, 'rooms', activeRoom.id));
+          announce(`${activeRoom.name} odası kapatıldı.`);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.DELETE, `rooms/${activeRoom.id}`);
+          console.error('Oda silme hatası:', error);
+        }
+      } else {
+        try {
+          await updateDoc(doc(db, 'rooms', activeRoom.id), {
+            players: arrayRemove(user.uid)
+          });
+          announce(`${activeRoom.name} odasından ayrıldınız.`);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.UPDATE, `rooms/${activeRoom.id}`);
+          console.error('Odadan ayrılma hatası:', error);
+        }
+      }
+    }
+    setActiveRoom(null);
+  };
+
+  const sendInvitation = async (targetUser: UserProfile) => {
+    if (!user || !activeRoom) return;
+    try {
+      await addDoc(collection(db, 'invitations'), {
+        fromId: user.uid,
+        fromName: user.displayName || 'Oyuncu',
+        toId: targetUser.uid,
+        roomId: activeRoom.id,
+        roomName: activeRoom.name,
+        status: 'pending',
+        timestamp: serverTimestamp()
+      });
+      announce(`${targetUser.displayName} kullanıcısına davet gönderildi.`);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'invitations');
+      console.error('Davet gönderme hatası:', error);
+    }
+  };
+
+  const handleInvitation = async (invite: Invitation, status: 'accepted' | 'declined') => {
+    try {
+      const inviteRef = doc(db, 'invitations', invite.id);
+      await setDoc(inviteRef, { status }, { merge: true });
+      if (status === 'accepted') {
+        const roomRef = doc(db, 'rooms', invite.roomId);
+        const roomSnap = await getDoc(roomRef);
+        if (roomSnap.exists()) {
+          const roomData = { id: roomSnap.id, ...roomSnap.data() } as Room;
+          setActiveRoom(roomData);
+          setCurrentView('lobby');
+          announce(`${invite.roomName} odasına katıldınız.`);
+        }
+      }
+      setIsInvitationsOpen(false);
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, `invitations/${invite.id}`);
+      console.error('Davet işleme hatası:', error);
+    }
+  };
+
+  const sendFriendRequest = async (targetUserId: string) => {
+    if (!user) return;
+    try {
+      await addDoc(collection(db, 'friendships'), {
+        user1Id: user.uid,
+        user2Id: targetUserId,
+        status: 'pending',
+        timestamp: serverTimestamp()
+      });
+      announce('Arkadaşlık isteği gönderildi.');
+    } catch (error) {
+      console.error('Arkadaşlık isteği hatası:', error);
+    }
+  };
+
+  const acceptFriendRequest = async (friendshipId: string) => {
+    try {
+      const ref = doc(db, 'friendships', friendshipId);
+      await setDoc(ref, { status: 'accepted' }, { merge: true });
+      announce('Arkadaşlık isteği kabul edildi.');
+    } catch (error) {
+      console.error('İstek kabul hatası:', error);
+    }
+  };
+
+  const sendPrivateMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newPrivateMessage.trim() || !user || !activeFriend) return;
+    try {
+      await addDoc(collection(db, 'privateMessages'), {
+        fromId: user.uid,
+        toId: activeFriend.uid,
+        text: newPrivateMessage,
+        timestamp: serverTimestamp(),
+        read: false
+      });
+      setNewPrivateMessage('');
+    } catch (error) {
+      handleFirestoreError(error, OperationType.CREATE, 'privateMessages');
+      console.error('Özel mesaj hatası:', error);
+    }
+  };
+
+  const sendMessage = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newMessage.trim() || !user || !activeRoom) return;
+    const sentText = newMessage.trim();
+    setNewMessage('');
+    try {
+      await addDoc(collection(db, 'rooms', activeRoom.id, 'messages'), {
+        senderId: user.uid,
+        senderName: user.displayName || 'Oyuncu',
+        text: sentText,
+        timestamp: serverTimestamp()
+      });
+
+      // If room has AI bots, choose one bot to read and respond intelligently via Gemini
+      const roomBots = activeRoom.botIds || [];
+      if (roomBots.length > 0) {
+        const randomBotId = roomBots[Math.floor(Math.random() * roomBots.length)];
+        const botName = activeRoom.botNames?.[randomBotId] || 'Bot';
+        const roomId = activeRoom.id;
+        const currentRoomGameType = activeRoom.gameType;
+
+        setTimeout(async () => {
+          try {
+            const comment = await requestBotAIComment({
+              botName,
+              gameType: currentRoomGameType,
+              situation: 'Oda sohbetinde oyuncu bir mesaj yazdı',
+              userMessage: sentText,
+              activePlayerName: user.displayName || 'Oyuncu'
+            });
+
+            if (comment) {
+              await addDoc(collection(db, 'rooms', roomId, 'messages'), {
+                senderId: randomBotId,
+                senderName: `🤖 ${botName}`,
+                text: comment,
+                timestamp: serverTimestamp()
+              });
+              speakAsBot(botName, `${botName} diyor ki: ${comment}`);
+            }
+          } catch (botErr) {
+            console.warn('Bot chat reply error:', botErr);
+          }
+        }, 1200);
+      }
+    } catch (error) {
+      console.error('Mesaj gönderme hatası:', error);
+    }
+  };
+
+  const unreadMessages = allPrivateMessages.filter(m => m.toId === user?.uid && !m.read);
+  const totalUnreadCount = unreadMessages.length;
+
+  const unreadBySender = unreadMessages.reduce<Record<string, PrivateMessage[]>>((acc, msg) => {
+    if (!acc[msg.fromId]) acc[msg.fromId] = [];
+    acc[msg.fromId].push(msg);
+    return acc;
+  }, {});
+
+  const currentFriendPrivateMessages = allPrivateMessages.filter(m => 
+    (m.fromId === user?.uid && m.toId === activeFriend?.uid) || 
+    (m.fromId === activeFriend?.uid && m.toId === user?.uid)
+  );
+
+  const filteredRooms = rooms.filter(room => 
+    room.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+    room.gameType.toLowerCase().includes(searchTerm.toLowerCase())
+  );
+
+  if (!user) {
+    return (
+      <div className="min-h-screen bg-neutral-900 text-white flex flex-col items-center justify-center p-4 font-sans">
+        <div aria-live="polite" className="sr-only fixed top-0 left-0">{announcement}</div>
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="max-w-md w-full text-center space-y-8"
+        >
+          <h1 className="text-6xl font-bold tracking-tighter text-emerald-500 mb-2">BULU</h1>
+          <p className="text-xl text-neutral-400">Erişilebilir Oyun Lobisi</p>
+          <button
+            onClick={handleLogin}
+            className="w-full py-4 px-6 bg-white text-black rounded-2xl font-bold text-xl flex items-center justify-center gap-3 hover:bg-emerald-400 transition-colors focus:ring-4 focus:ring-emerald-500 outline-none"
+            aria-label="Google ile giriş yap"
+          >
+            <LogIn size={24} />
+            Google ile Giriş Yap
+          </button>
+          <p className="text-sm text-neutral-500 italic">Görme engelliler için tam erişilebilir deneyim.</p>
+        </motion.div>
+      </div>
+    );
+  }
+
+  const isAnyModalOpen = isCreatingRoom || isInviteModalOpen || isInvitationsOpen || isRoomSettingsOpen;
+
+  return (
+    <div className="min-h-screen bg-neutral-950 text-white font-sans flex flex-col">
+      <div aria-live="polite" className="sr-only fixed top-0 left-0">{announcement}</div>
+      
+      <div className="flex-1 flex flex-col" aria-hidden={isAnyModalOpen}>
+        {/* Header */}
+        <header className="border-b border-white/10 bg-neutral-900/50 backdrop-blur-md sticky top-0 z-10">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between">
+          <div className="flex items-center gap-8">
+            <h1 className="text-2xl font-bold text-emerald-500 tracking-tight">BULU</h1>
+            <nav className="hidden md:flex items-center gap-1" aria-label="Ana Navigasyon">
+              <button 
+                onClick={() => setCurrentView('lobby')}
+                className={`relative px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'lobby' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
+                aria-label={totalUnreadCount > 0 ? `Lobi, ${totalUnreadCount} okunmamış özel mesaj` : 'Lobi'}
+                aria-current={currentView === 'lobby' ? 'page' : undefined}
+              >
+                <Home size={18} aria-hidden="true" />
+                <span>Lobi</span>
+                {totalUnreadCount > 0 && (
+                  <span 
+                    className="px-1.5 py-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center animate-pulse"
+                    aria-hidden="true"
+                  >
+                    {totalUnreadCount}
+                  </span>
+                )}
+              </button>
+              <button 
+                onClick={() => setCurrentView('friends')}
+                className={`relative px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'friends' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
+                aria-label={totalUnreadCount > 0 ? `Arkadaşlar, ${totalUnreadCount} okunmamış özel mesaj` : 'Arkadaşlar'}
+                aria-current={currentView === 'friends' ? 'page' : undefined}
+              >
+                <Users size={18} aria-hidden="true" />
+                <span>Arkadaşlar</span>
+                {totalUnreadCount > 0 && (
+                  <span 
+                    className="px-1.5 py-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full flex items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    {totalUnreadCount}
+                  </span>
+                )}
+              </button>
+              <button 
+                onClick={() => setCurrentView('profile')}
+                className={`px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'profile' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
+                aria-label="Profil"
+                aria-current={currentView === 'profile' ? 'page' : undefined}
+              >
+                <UserIcon size={18} aria-hidden="true" />
+                <span>Profil</span>
+              </button>
+            </nav>
+          </div>
+          <div className="flex items-center gap-4">
+            <button
+              onClick={() => setIsAccessibilityModalOpen(true)}
+              className="p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none text-emerald-400"
+              aria-label="Ekran Okuyucu ve Ses Ayarları"
+              title="Ekran Okuyucu ve Ses Ayarları"
+            >
+              <Volume2 size={20} aria-hidden="true" />
+            </button>
+            <button
+              onClick={() => setIsInvitationsOpen(true)}
+              className="relative p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+              aria-label={`Davetler, ${invitations.length} yeni davet`}
+            >
+              <Bell size={20} aria-hidden="true" />
+              {invitations.length > 0 && (
+                <span className="absolute top-0 right-0 w-4 h-4 bg-rose-500 text-[10px] font-bold rounded-full flex items-center justify-center" aria-hidden="true">
+                  {invitations.length}
+                </span>
+              )}
+            </button>
+            <span className="hidden sm:block text-neutral-400 font-medium">{user.displayName}</span>
+            <button
+              onClick={handleLogout}
+              className="p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+              aria-label="Çıkış yap"
+            >
+              <LogOut size={20} aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col">
+        {currentView === 'lobby' && (
+          <div className="space-y-6 flex-1 flex flex-col">
+            {/* Unread Private Messages Section in Lobby */}
+            {totalUnreadCount > 0 && (
+              <section 
+                className="p-4 bg-rose-950/40 border-2 border-rose-500/40 rounded-3xl space-y-3 shadow-xl" 
+                aria-labelledby="unread-pms-heading"
+              >
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2 text-rose-400">
+                    <MessageCircle size={22} className="animate-pulse" aria-hidden="true" />
+                    <h2 id="unread-pms-heading" className="font-bold text-lg text-white">
+                      Okunmamış Özel Mesajlar ({totalUnreadCount})
+                    </h2>
+                  </div>
+                  <span className="text-xs text-rose-300 bg-rose-500/20 px-2.5 py-1 rounded-full font-bold">
+                    {Object.keys(unreadBySender).length} Kişiden Mesaj
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {(Object.entries(unreadBySender) as [string, PrivateMessage[]][]).map(([senderId, msgs]) => {
+                    const sender = allUsers.find(u => u.uid === senderId);
+                    const senderName = sender?.displayName || 'Oyuncu';
+                    const latestMsg = msgs[msgs.length - 1];
+
+                    return (
+                      <div 
+                        key={senderId} 
+                        className="p-3.5 bg-neutral-900 border border-rose-500/30 rounded-2xl flex items-center justify-between gap-3 hover:border-rose-500/60 transition-all shadow-md"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="relative shrink-0">
+                            <div className="w-10 h-10 bg-rose-500/20 text-rose-400 border border-rose-500/40 rounded-full flex items-center justify-center font-bold text-sm">
+                              {senderName[0].toUpperCase()}
+                            </div>
+                            <span className="absolute -top-1 -right-1 w-3 h-3 bg-rose-500 border-2 border-neutral-900 rounded-full animate-ping" aria-hidden="true" />
+                            <span className="absolute -top-1 -right-1 w-3 h-3 bg-rose-500 border-2 border-neutral-900 rounded-full" aria-hidden="true" />
+                          </div>
+                          <div className="space-y-0.5 min-w-0">
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-white text-sm truncate">{senderName}</span>
+                              <span className="text-[10px] px-1.5 py-0.2 bg-rose-500 text-white rounded-full font-black shrink-0">
+                                {msgs.length} yeni
+                              </span>
+                            </div>
+                            <p className="text-xs text-neutral-300 truncate italic">
+                              "{latestMsg.text}"
+                            </p>
+                          </div>
+                        </div>
+
+                        <button
+                          onClick={() => {
+                            if (sender) {
+                              openPrivateChatWithUser(sender);
+                            } else {
+                              openPrivateChatWithUser({
+                                uid: senderId,
+                                displayName: senderName,
+                                email: '',
+                                photoURL: null
+                              });
+                            }
+                          }}
+                          className="shrink-0 px-3.5 py-2 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 transition-all focus:ring-2 focus:ring-rose-400 outline-none shadow"
+                          aria-label={`${senderName} tarafından gönderilen ${msgs.length} mesajı oku ve cevapla`}
+                        >
+                          <MessageSquare size={14} aria-hidden="true" />
+                          <span>Mesajı Oku</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
+
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1">
+              {/* Room List */}
+              <section className={`lg:col-span-1 space-y-4 ${activeRoom ? 'hidden lg:block' : 'block'}`} aria-labelledby="rooms-heading">
+                <div className="flex items-center justify-between">
+                  <h2 id="rooms-heading" className="text-xl font-bold">Oyun Odaları</h2>
+                  <button
+                    onClick={() => setIsCreatingRoom(true)}
+                    className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+                    aria-label="Yeni oda oluştur"
+                  >
+                    <Plus size={20} />
+                  </button>
+                </div>
+
+                {/* Accessible Settings Lobby Banner */}
+                <button
+                  onClick={() => setIsAccessibilityModalOpen(true)}
+                  className="w-full p-3 bg-neutral-900 hover:bg-neutral-800 border border-emerald-500/30 hover:border-emerald-500/60 rounded-2xl flex items-center justify-between text-left transition-all focus:ring-2 focus:ring-emerald-400 outline-none group"
+                  aria-label="Ekran okuyucu ses hızı, seviyesi ve sohbet seslendirme ayarlarını aç"
+                >
+                  <div className="flex items-center gap-3">
+                    <div className="p-2 bg-emerald-500/20 text-emerald-400 rounded-xl">
+                      <Volume2 size={18} />
+                    </div>
+                    <div>
+                      <p className="text-sm font-bold text-white group-hover:text-emerald-300">Ekran Okuyucu ve Ses Ayarları</p>
+                      <p className="text-xs text-neutral-400">Konuşma hızı, ses seviyesi ve sohbet seslendirmesi</p>
+                    </div>
+                  </div>
+                  <Settings size={16} className="text-neutral-400 group-hover:text-emerald-400" />
+                </button>
+
+                <div className="relative">
+                  <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-500" size={18} />
+                  <input
+                    type="text"
+                    value={searchTerm}
+                    onChange={(e) => {
+                      setSearchTerm(e.target.value);
+                      announce(e.target.value ? `Arama yapılıyor: ${e.target.value}` : 'Arama temizlendi');
+                    }}
+                    placeholder="Oda adı veya oyun türü ara..."
+                    className="w-full bg-neutral-900 border border-white/5 rounded-xl pl-10 pr-4 py-2 focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
+                    aria-label="Oda veya oyun türü ara"
+                  />
+                </div>
+
+                <div className="space-y-3 overflow-y-auto max-h-[calc(100vh-16rem)] pr-2 custom-scrollbar">
+                  {filteredRooms.length === 0 ? (
+                    <p className="text-neutral-500 italic p-4 text-center border border-dashed border-white/10 rounded-2xl">
+                      {searchTerm ? 'Aramanızla eşleşen oda bulunamadı.' : 'Henüz oda yok. İlk odayı sen oluştur!'}
+                    </p>
+                  ) : (
+                    filteredRooms.map(room => (
+                      <button
+                        key={room.id}
+                        onClick={() => joinRoom(room)}
+                        className={`w-full text-left p-4 rounded-2xl border transition-all focus:ring-2 focus:ring-emerald-500 outline-none group ${
+                          activeRoom?.id === room.id 
+                          ? 'bg-emerald-500/10 border-emerald-500' 
+                          : 'bg-neutral-900 border-white/5 hover:border-white/20'
+                        }`}
+                        aria-label={`${room.name} odası, durum: ${
+                          room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'
+                        }, kurucu ${room.creatorName}, ${room.players.length} oyuncu var. Katılmak için tıkla.`}
+                      >
+                        <div className="flex justify-between items-start mb-2">
+                          <h3 className="font-bold text-lg group-hover:text-emerald-400 transition-colors">{room.name}</h3>
+                          <div className="flex flex-col items-end gap-1">
+                            <span className="text-[10px] px-1.5 py-0.5 bg-white/5 rounded text-neutral-500 uppercase tracking-widest font-black">{room.gameType}</span>
+                            <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                              room.status === 'waiting' ? 'bg-amber-500/10 text-amber-500' : 
+                              room.status === 'playing' ? 'bg-emerald-500/10 text-emerald-500' : 
+                              'bg-rose-500/10 text-rose-500'
+                            }`}>
+                              <span className={`w-1.5 h-1.5 rounded-full ${
+                                room.status === 'waiting' ? 'bg-amber-500 animate-pulse' : 
+                                room.status === 'playing' ? 'bg-emerald-500' : 
+                                'bg-rose-500'
+                              }`} />
+                              {room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'}
+                            </div>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-4 text-sm text-neutral-400">
+                          <div className="flex items-center gap-1.5">
+                            <Users size={14} />
+                            <span>{room.players.length} / 10</span>
+                          </div>
+                        </div>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </section>
+
+              {/* Active Room / Chat */}
+              <section className={`lg:col-span-2 flex flex-col bg-neutral-900 rounded-3xl border border-white/5 overflow-hidden ${!activeRoom ? 'hidden lg:flex items-center justify-center' : 'flex'}`} aria-labelledby="chat-heading">
+                {activeRoom ? (
+                  <>
+                    <div className="p-4 border-b border-white/10 flex items-center justify-between bg-neutral-800/50">
+                      <div className="flex items-center gap-3">
+                        <button 
+                          onClick={() => setActiveRoom(null)}
+                          className="lg:hidden p-2 hover:bg-white/10 rounded-full text-neutral-400 hover:text-white transition-colors"
+                          aria-label="Odalara geri dön"
+                          title="Odalara geri dön"
+                        >
+                          <ChevronLeft size={20} />
+                        </button>
+                        <h2 id="chat-heading" className="font-bold text-lg">{activeRoom.name}</h2>
+                      </div>
+                      <div className="flex items-center gap-3">
+                        {totalUnreadCount > 0 && (
+                          <button
+                            onClick={() => {
+                              const firstSenderId = Object.keys(unreadBySender)[0];
+                              const senderObj = allUsers.find(u => u.uid === firstSenderId);
+                              if (senderObj) openPrivateChatWithUser(senderObj);
+                              else setCurrentView('friends');
+                            }}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-rose-600/20 text-rose-400 border border-rose-500/30 hover:bg-rose-600/30 rounded-lg transition-colors text-xs font-bold animate-pulse focus:ring-2 focus:ring-rose-500 outline-none"
+                            aria-label={`${totalUnreadCount} okunmamış özel mesaj var, okumak için tıkla`}
+                          >
+                            <MessageSquare size={14} />
+                            <span>{totalUnreadCount} Özel Mesaj</span>
+                          </button>
+                        )}
+                        <button
+                          onClick={() => setIsInviteModalOpen(true)}
+                          className="flex items-center gap-2 px-3 py-1.5 bg-emerald-600/20 text-emerald-500 hover:bg-emerald-600/30 rounded-lg transition-colors text-sm font-bold focus:ring-2 focus:ring-emerald-500 outline-none"
+                          aria-label="Arkadaşlarını davet et"
+                        >
+                          <UserPlus size={16} />
+                          <span className="hidden sm:inline">Davet Et</span>
+                        </button>
+                        <button 
+                          onClick={() => setIsRoomSettingsOpen(true)}
+                          className="flex items-center gap-2 px-3 py-1.5 bg-neutral-600/20 text-neutral-400 hover:bg-neutral-600/30 rounded-lg transition-colors text-sm font-bold focus:ring-2 focus:ring-neutral-500 outline-none"
+                          aria-label="Masa Ayarları"
+                        >
+                          <Settings size={16} />
+                          <span className="hidden sm:inline">Ayarlar</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Unread Private Messages In-Room Alert Banner */}
+                    {totalUnreadCount > 0 && (
+                      <div 
+                        className="p-2.5 bg-rose-950/60 border-b border-rose-500/30 flex flex-wrap items-center justify-between gap-2 text-xs"
+                        role="status"
+                      >
+                        <div className="flex items-center gap-2 text-rose-300">
+                          <MessageSquare size={14} className="text-rose-400 animate-bounce" aria-hidden="true" />
+                          <span className="font-semibold">
+                            {totalUnreadCount} okunmamış özel mesajınız var!
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-1.5">
+                          {(Object.entries(unreadBySender) as [string, PrivateMessage[]][]).slice(0, 2).map(([sId, msgs]) => {
+                            const sObj = allUsers.find(u => u.uid === sId);
+                            const sName = sObj?.displayName || 'Oyuncu';
+                            return (
+                              <button
+                                key={sId}
+                                onClick={() => {
+                                  if (sObj) openPrivateChatWithUser(sObj);
+                                  else openPrivateChatWithUser({ uid: sId, displayName: sName, email: '', photoURL: null });
+                                }}
+                                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white rounded-lg font-bold text-[11px] flex items-center gap-1 transition-colors focus:ring-1 focus:ring-rose-300 outline-none"
+                                aria-label={`${sName} tarafından gönderilen ${msgs.length} mesajı oku`}
+                              >
+                                <span>{sName} ({msgs.length}) Oku</span>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    )}
+
+                  {/* Accessible WebRTC Voice Chat Bar */}
+                  <VoiceChatBar roomId={activeRoom.id} roomName={activeRoom.name} user={user} />
+
+                  {activeRoom.gameType === 'Tombala' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <TombalaGame room={activeRoom} user={user} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Katil Kim' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <KatilKimGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Amiral Batti' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <BattleshipGame room={activeRoom} user={user} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Sesli Pist' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <SesliPistGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Bilgi Yarisi' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <TriviaGame room={activeRoom} user={user} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === '21 (Blackjack)' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
+                      <TwentyOneGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Krallik Savaslari' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[450px]">
+                      <KingdomBattleGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Bereketli Ciftlik' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[450px]">
+                      <FarmGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  <div className={`flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar ${activeRoom.gameType === 'Tombala' || activeRoom.gameType === 'Katil Kim' || activeRoom.gameType === 'Sesli Pist' || activeRoom.gameType === 'Bilgi Yarisi' || activeRoom.gameType === '21 (Blackjack)' || activeRoom.gameType === 'Krallik Savaslari' || activeRoom.gameType === 'Bereketli Ciftlik' ? 'max-h-48' : ''}`}>
+                    {messages.map((msg, idx) => (
+                      <div 
+                        key={msg.id || idx} 
+                        className={`flex flex-col ${msg.senderId === user.uid ? 'items-end' : 'items-start'}`}
+                      >
+                        <span className="text-xs text-neutral-500 mb-1 px-1">{msg.senderName}</span>
+                        <div className={`max-w-[80%] p-3 rounded-2xl text-sm ${
+                          msg.senderId === user.uid 
+                          ? 'bg-emerald-600 text-white rounded-tr-none' 
+                          : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
+                        }`}>
+                          {msg.text}
+                        </div>
+                      </div>
+                    ))}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  <form onSubmit={sendMessage} className="p-4 bg-neutral-800/50 border-t border-white/10 flex gap-2">
+                    <input
+                      type="text"
+                      value={newMessage}
+                      onChange={(e) => setNewMessage(e.target.value)}
+                      placeholder="Mesajınızı yazın..."
+                      className="flex-1 bg-neutral-950 border border-white/10 rounded-xl px-4 py-2 focus:ring-2 focus:ring-emerald-500 outline-none"
+                      aria-label="Mesaj yaz"
+                    />
+                    <button
+                      type="submit"
+                      className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+                      aria-label="Gönder"
+                    >
+                      <Send size={20} />
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <div className="text-center space-y-4 p-8">
+                  <div className="w-20 h-20 bg-emerald-500/10 rounded-full flex items-center justify-center mx-auto text-emerald-500">
+                    <Gamepad2 size={40} />
+                  </div>
+                  <h2 className="text-2xl font-bold">Bir odaya katılın</h2>
+                  <p className="text-neutral-500 max-w-xs mx-auto">Sohbet etmek ve oyun oynamak için soldaki listeden bir oda seçin veya yeni bir tane oluşturun.</p>
+                </div>
+              )}
+            </section>
+          </div>
+        </div>
+      )}
+
+        {currentView === 'friends' && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6 flex-1">
+            {/* Friends List */}
+            <section className={`lg:col-span-1 space-y-4 ${activeFriend ? 'hidden lg:block' : 'block'}`} aria-labelledby="friends-heading">
+              <h2 id="friends-heading" className="text-xl font-bold">Arkadaşlar</h2>
+              
+              <div className="space-y-6">
+                {/* Friend Requests */}
+                {friendships.filter(f => f.status === 'pending' && f.user2Id === user.uid).length > 0 && (
+                  <div className="space-y-3">
+                    <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-widest">İstekler</h3>
+                    {friendships.filter(f => f.status === 'pending' && f.user2Id === user.uid).map(f => {
+                      const sender = allUsers.find(u => u.uid === f.user1Id);
+                      if (!sender) return null;
+                      return (
+                        <div key={f.id} className="p-3 bg-emerald-500/5 border border-emerald-500/20 rounded-2xl flex items-center justify-between">
+                          <span className="font-medium">{sender.displayName}</span>
+                          <button 
+                            onClick={() => acceptFriendRequest(f.id)}
+                            className="p-1.5 bg-emerald-600 hover:bg-emerald-500 rounded-lg transition-colors"
+                            aria-label={`${sender.displayName} isteğini kabul et`}
+                          >
+                            <Check size={16} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* Friends */}
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-widest">Listem</h3>
+                  {friendships.filter(f => f.status === 'accepted').length === 0 ? (
+                    <p className="text-sm text-neutral-500 italic">Henüz arkadaşın yok.</p>
+                  ) : (
+                    friendships.filter(f => f.status === 'accepted').map(f => {
+                      const friendId = f.user1Id === user.uid ? f.user2Id : f.user1Id;
+                      const friend = allUsers.find(u => u.uid === friendId);
+                      if (!friend) return null;
+                      const unreadCount = unreadBySender[friend.uid]?.length || 0;
+
+                      return (
+                        <button
+                          key={f.id}
+                          onClick={() => {
+                            setActiveFriend(friend);
+                            markMessagesAsReadFromUser(friend.uid);
+                          }}
+                          className={`w-full flex items-center justify-between p-3 rounded-2xl border transition-all ${
+                            activeFriend?.uid === friend.uid 
+                            ? 'bg-emerald-500/10 border-emerald-500' 
+                            : unreadCount > 0 
+                              ? 'bg-rose-950/20 border-rose-500/40 hover:border-rose-500/60 shadow-sm' 
+                              : 'bg-neutral-900 border-white/5 hover:border-white/10'
+                          }`}
+                          aria-label={`${friend.displayName || 'Oyuncu'}${unreadCount > 0 ? `, ${unreadCount} okunmamış yeni özel mesajınız var. Okumak için tıklayın.` : ''}`}
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="relative">
+                              <div className={`w-10 h-10 rounded-full flex items-center justify-center font-bold ${
+                                unreadCount > 0 
+                                ? 'bg-rose-500/20 text-rose-400 border border-rose-500/40' 
+                                : 'bg-neutral-800 text-emerald-500'
+                              }`}>
+                                {(friend.displayName || 'O')[0].toUpperCase()}
+                              </div>
+                              {unreadCount > 0 && (
+                                <span className="absolute -top-1 -right-1 w-3 h-3 bg-rose-500 border-2 border-neutral-900 rounded-full animate-ping" aria-hidden="true" />
+                              )}
+                            </div>
+                            <div className="text-left">
+                              <span className="font-medium block">{friend.displayName || 'Oyuncu'}</span>
+                              {unreadCount > 0 && (
+                                <span className="text-[11px] font-bold text-rose-400 block animate-pulse">
+                                  {unreadCount} yeni mesaj
+                                </span>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {unreadCount > 0 ? (
+                              <span className="px-2 py-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full shadow">
+                                {unreadCount}
+                              </span>
+                            ) : (
+                              <MessageCircle size={18} className="text-neutral-500" />
+                            )}
+                          </div>
+                        </button>
+                      );
+                    })
+                  )}
+                </div>
+
+                {/* All Users (To Add / Message) */}
+                <div className="space-y-3">
+                  <h3 className="text-xs font-bold text-neutral-500 uppercase tracking-widest">Kullanıcılar</h3>
+                  <div className="space-y-2">
+                    {allUsers.filter(u => u.uid !== user.uid && !friendships.some(f => (f.user1Id === user.uid && f.user2Id === u.uid) || (f.user1Id === u.uid && f.user2Id === user.uid))).map(u => {
+                      const userUnreadCount = unreadBySender[u.uid]?.length || 0;
+                      return (
+                        <div 
+                          key={u.uid} 
+                          className={`flex items-center justify-between p-3 border rounded-2xl ${
+                            userUnreadCount > 0 
+                            ? 'bg-rose-950/20 border-rose-500/40' 
+                            : 'bg-neutral-900/50 border-white/5'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5">
+                            <span className="text-sm font-medium">{u.displayName}</span>
+                            {userUnreadCount > 0 && (
+                              <span className="px-2 py-0.5 bg-rose-500 text-white text-[10px] font-bold rounded-full animate-pulse">
+                                {userUnreadCount} yeni mesaj
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-2">
+                            {userUnreadCount > 0 && (
+                              <button
+                                onClick={() => openPrivateChatWithUser(u)}
+                                className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white text-xs font-bold rounded-lg transition-colors"
+                                aria-label={`${u.displayName} tarafından gönderilen mesajları oku`}
+                              >
+                                Oku
+                              </button>
+                            )}
+                            <button 
+                              onClick={() => sendFriendRequest(u.uid)}
+                              className="p-1.5 hover:bg-white/10 rounded-lg text-emerald-500 transition-colors"
+                              aria-label={`${u.displayName} arkadaş ekle`}
+                            >
+                              <UserPlus size={16} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            </section>
+
+            {/* Private Chat */}
+            <section className={`lg:col-span-2 flex flex-col bg-neutral-900 rounded-3xl border border-white/5 overflow-hidden ${!activeFriend ? 'hidden lg:flex items-center justify-center' : 'flex'}`} aria-labelledby="pm-heading">
+              {activeFriend ? (
+                <>
+                  <div className="p-4 border-b border-white/10 flex items-center justify-between bg-neutral-800/50">
+                    <div className="flex items-center gap-3">
+                      <button 
+                        onClick={() => setActiveFriend(null)}
+                        className="lg:hidden p-2 hover:bg-white/10 rounded-full"
+                        aria-label="Arkadaşlara geri dön"
+                      >
+                        <X size={20} />
+                      </button>
+                      <h2 id="pm-heading" className="font-bold text-lg">{activeFriend.displayName} ile Sohbet</h2>
+                    </div>
+                  </div>
+
+                  <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
+                    {currentFriendPrivateMessages.length === 0 ? (
+                      <div className="text-center py-12 text-neutral-500 text-sm italic">
+                        Henüz mesaj yok. İlk mesajı siz gönderin!
+                      </div>
+                    ) : (
+                      currentFriendPrivateMessages.map((msg, idx) => (
+                        <div 
+                          key={msg.id || idx} 
+                          className={`flex flex-col ${msg.fromId === user.uid ? 'items-end' : 'items-start'}`}
+                        >
+                          <div className={`max-w-[80%] p-3 rounded-2xl text-sm ${
+                            msg.fromId === user.uid 
+                            ? 'bg-emerald-600 text-white rounded-tr-none' 
+                            : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
+                          }`}>
+                            {msg.text}
+                          </div>
+                          {msg.fromId === user.uid && msg.read && (
+                            <span className="text-[10px] text-emerald-400 mt-0.5 px-1 font-medium">Görüldü</span>
+                          )}
+                        </div>
+                      ))
+                    )}
+                    <div ref={chatEndRef} />
+                  </div>
+
+                  <form onSubmit={sendPrivateMessage} className="p-4 bg-neutral-800/50 border-t border-white/10 flex gap-2">
+                    <input
+                      type="text"
+                      value={newPrivateMessage}
+                      onChange={(e) => setNewPrivateMessage(e.target.value)}
+                      placeholder="Özel mesaj yazın..."
+                      className="flex-1 bg-neutral-950 border border-white/10 rounded-xl px-4 py-2 focus:ring-2 focus:ring-emerald-500 outline-none"
+                      aria-label="Özel mesaj yaz"
+                    />
+                    <button
+                      type="submit"
+                      className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+                      aria-label="Gönder"
+                    >
+                      <Send size={20} />
+                    </button>
+                  </form>
+                </>
+              ) : (
+                <div className="text-center space-y-4 p-8">
+                  <div className="w-20 h-20 bg-emerald-500/10 rounded-full flex items-center justify-center mx-auto text-emerald-500">
+                    <MessageCircle size={40} />
+                  </div>
+                  <h2 className="text-2xl font-bold">Özel Mesajlaşma</h2>
+                  <p className="text-neutral-500 max-w-xs mx-auto">Arkadaşlarınızla özel olarak sohbet etmek için soldaki listeden birini seçin.</p>
+                </div>
+              )}
+            </section>
+          </div>
+        )}
+
+        {currentView === 'profile' && (() => {
+          const currentUserProfile = allUsers.find(u => u.uid === user.uid);
+          const currentStats = currentUserProfile?.stats;
+          const userSummary = calculateStatsSummary(currentStats);
+
+          return (
+            <div className="max-w-4xl mx-auto w-full space-y-6 py-6 px-2 sm:px-4">
+              {/* Profile Card Header */}
+              <div className="bg-neutral-900 border border-white/10 p-6 sm:p-8 rounded-3xl text-center space-y-4 shadow-xl">
+                <div className="w-24 h-24 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto text-emerald-500 text-4xl font-bold border-2 border-emerald-500/30">
+                  {user.displayName?.[0].toUpperCase()}
+                </div>
+                <div>
+                  <h2 className="text-3xl font-bold text-white">{user.displayName}</h2>
+                  <p className="text-neutral-400 text-sm mt-1">{user.email}</p>
+                </div>
+                <div className="pt-4 grid grid-cols-2 sm:grid-cols-4 gap-3 max-w-xl mx-auto">
+                  <div className="px-4 py-3 bg-neutral-950/60 rounded-2xl border border-white/5">
+                    <p className="text-[11px] text-neutral-400 uppercase font-bold tracking-wider mb-1">Arkadaşlar</p>
+                    <p className="text-2xl font-bold text-white">{friendships.filter(f => f.status === 'accepted').length}</p>
+                  </div>
+                  <div className="px-4 py-3 bg-neutral-950/60 rounded-2xl border border-white/5">
+                    <p className="text-[11px] text-neutral-400 uppercase font-bold tracking-wider mb-1">Oynanan</p>
+                    <p className="text-2xl font-bold text-emerald-400">{userSummary.totalPlayed}</p>
+                  </div>
+                  <div className="px-4 py-3 bg-neutral-950/60 rounded-2xl border border-white/5">
+                    <p className="text-[11px] text-neutral-400 uppercase font-bold tracking-wider mb-1">Zaferler</p>
+                    <p className="text-2xl font-bold text-amber-400">{userSummary.totalWon}</p>
+                  </div>
+                  <div className="px-4 py-3 bg-neutral-950/60 rounded-2xl border border-white/5">
+                    <p className="text-[11px] text-neutral-400 uppercase font-bold tracking-wider mb-1">Kazanma</p>
+                    <p className="text-2xl font-bold text-cyan-400">%{userSummary.winRate}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Comprehensive Accessible Stats Section */}
+              <ProfileStatsSection stats={currentStats} userName={user.displayName || 'Oyuncu'} />
+            </div>
+          );
+        })()}
+      </main>
+
+      {/* Mobile Navigation */}
+      <nav className="md:hidden border-t border-white/10 bg-neutral-900/80 backdrop-blur-md flex items-center justify-around p-2 sticky bottom-0" aria-label="Mobil Navigasyon">
+        <button 
+          onClick={() => setCurrentView('lobby')}
+          className={`relative p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'lobby' ? 'text-emerald-500' : 'text-neutral-500'}`}
+          aria-label={totalUnreadCount > 0 ? `Lobi, ${totalUnreadCount} okunmamış özel mesaj` : 'Lobi'}
+          aria-current={currentView === 'lobby' ? 'page' : undefined}
+        >
+          <div className="relative">
+            <Home size={20} aria-hidden="true" />
+            {totalUnreadCount > 0 && (
+              <span className="absolute -top-1 -right-2 px-1 py-0.2 bg-rose-500 text-white text-[9px] font-black rounded-full animate-pulse" aria-hidden="true">
+                {totalUnreadCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-bold">Lobi</span>
+        </button>
+        <button 
+          onClick={() => setCurrentView('friends')}
+          className={`relative p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'friends' ? 'text-emerald-500' : 'text-neutral-500'}`}
+          aria-label={totalUnreadCount > 0 ? `Arkadaşlar, ${totalUnreadCount} okunmamış özel mesaj` : 'Arkadaşlar'}
+          aria-current={currentView === 'friends' ? 'page' : undefined}
+        >
+          <div className="relative">
+            <Users size={20} aria-hidden="true" />
+            {totalUnreadCount > 0 && (
+              <span className="absolute -top-1 -right-2 px-1 py-0.2 bg-rose-500 text-white text-[9px] font-black rounded-full" aria-hidden="true">
+                {totalUnreadCount}
+              </span>
+            )}
+          </div>
+          <span className="text-[10px] font-bold">Arkadaşlar</span>
+        </button>
+        <button 
+          onClick={() => setCurrentView('profile')}
+          className={`p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'profile' ? 'text-emerald-500' : 'text-neutral-500'}`}
+          aria-label="Profil"
+          aria-current={currentView === 'profile' ? 'page' : undefined}
+        >
+          <UserIcon size={20} aria-hidden="true" />
+          <span className="text-[10px] font-bold">Profil</span>
+        </button>
+      </nav>
+    </div>
+
+    {/* Create Room Modal */}
+      <AnimatePresence>
+        {isCreatingRoom && (
+          <div 
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" 
+            role="dialog" 
+            aria-modal="true" 
+            aria-labelledby="modal-heading"
+            onClick={() => setIsCreatingRoom(false)}
+          >
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-neutral-900 border border-white/10 p-6 rounded-3xl max-w-md w-full shadow-2xl"
+            >
+              <h2 id="modal-heading" className="text-2xl font-bold mb-6">Yeni Oda Oluştur</h2>
+              <form onSubmit={createRoom} className="space-y-4">
+                <div>
+                  <label htmlFor="room-name" className="block text-sm font-medium text-neutral-400 mb-1">Oda İsmi</label>
+                  <input
+                    id="room-name"
+                    type="text"
+                    autoFocus
+                    value={newRoomName}
+                    onChange={(e) => setNewRoomName(e.target.value)}
+                    placeholder="Örn: Eğlence Odası"
+                    className="w-full bg-neutral-950 border border-white/10 rounded-xl px-4 py-3 focus:ring-2 focus:ring-emerald-500 outline-none"
+                    required
+                  />
+                </div>
+                <div>
+                  <label htmlFor="game-type" className="block text-sm font-medium text-neutral-400 mb-1">Oyun Türü</label>
+                  <select
+                    id="game-type"
+                    value={newRoomGameType}
+                    onChange={(e) => setNewRoomGameType(e.target.value as any)}
+                    className="w-full bg-neutral-950 border border-white/10 rounded-xl px-4 py-3 focus:ring-2 focus:ring-emerald-500 outline-none"
+                  >
+                    <option value="Genel">Genel Sohbet</option>
+                    <option value="Tombala">Tombala</option>
+                    <option value="Katil Kim">Katil Kim</option>
+                    <option value="Amiral Batti">Amiral Battı</option>
+                    <option value="Sesli Pist">Sesli Pist</option>
+                    <option value="Bilgi Yarisi">Bilgi Yarışması (Erişilebilir Trivia)</option>
+                    <option value="21 (Blackjack)">21 (Blackjack)</option>
+                    <option value="Krallik Savaslari">Krallık Savaşları (Deste İnşa Stratejisi)</option>
+                    <option value="Bereketli Ciftlik">🌾 Bereketli Çiftlik (Tarım & Hayvancılık Stratejisi)</option>
+                  </select>
+                </div>
+                <div className="flex gap-3 pt-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsCreatingRoom(false)}
+                    className="flex-1 py-3 px-4 bg-neutral-800 hover:bg-neutral-700 rounded-xl font-bold transition-colors"
+                  >
+                    İptal
+                  </button>
+                  <button
+                    type="submit"
+                    className="flex-1 py-3 px-4 bg-emerald-600 hover:bg-emerald-500 rounded-xl font-bold transition-colors"
+                  >
+                    Oluştur
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Invite Modal */}
+      <AnimatePresence>
+        {isInviteModalOpen && (
+          <div 
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" 
+            role="dialog" 
+            aria-modal="true" 
+            aria-labelledby="invite-heading"
+            onClick={() => setIsInviteModalOpen(false)}
+          >
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-neutral-900 border border-white/10 p-6 rounded-3xl max-w-md w-full shadow-2xl flex flex-col max-h-[80vh]"
+            >
+              <div className="flex justify-between items-center mb-6">
+                <h2 id="invite-heading" className="text-2xl font-bold">Arkadaşlarını Davet Et</h2>
+                <button onClick={() => setIsInviteModalOpen(false)} className="p-2 hover:bg-white/10 rounded-full">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-3 pr-2 custom-scrollbar">
+                {allUsers.filter(u => u.uid !== user.uid).length === 0 ? (
+                  <p className="text-neutral-500 italic text-center py-8">Kullanıcı bulunamadı.</p>
+                ) : (
+                  allUsers.filter(u => u.uid !== user.uid).map(u => (
+                    <div key={u.uid} className="flex items-center justify-between p-3 bg-neutral-800 rounded-2xl border border-white/5">
+                      <div className="flex items-center gap-3">
+                        <div className="w-10 h-10 bg-emerald-500/20 rounded-full flex items-center justify-center text-emerald-500 font-bold">
+                          {(u.displayName || 'O')[0].toUpperCase()}
+                        </div>
+                        <span className="font-medium">{u.displayName || 'Oyuncu'}</span>
+                      </div>
+                      <button
+                        onClick={() => sendInvitation(u)}
+                        className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+                        aria-label={`${u.displayName} kullanıcısını davet et`}
+                      >
+                        <UserPlus size={18} />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Invitations Modal */}
+      <AnimatePresence>
+        {isInvitationsOpen && (
+          <div 
+            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" 
+            role="dialog" 
+            aria-modal="true" 
+            aria-labelledby="invites-modal-heading"
+            onClick={() => setIsInvitationsOpen(false)}
+          >
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              onClick={(e) => e.stopPropagation()}
+              className="bg-neutral-900 border border-white/10 p-6 rounded-3xl max-w-md w-full shadow-2xl flex flex-col max-h-[80vh]"
+            >
+              <div className="flex justify-between items-center mb-6">
+                <h2 id="invites-modal-heading" className="text-2xl font-bold">Gelen Davetler</h2>
+                <button onClick={() => setIsInvitationsOpen(false)} className="p-2 hover:bg-white/10 rounded-full">
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="flex-1 overflow-y-auto space-y-3 pr-2 custom-scrollbar">
+                {invitations.length === 0 ? (
+                  <p className="text-neutral-500 italic text-center py-8">Bekleyen davetiniz yok.</p>
+                ) : (
+                  invitations.map(inv => (
+                    <div key={inv.id} className="p-4 bg-neutral-800 rounded-2xl border border-white/5 space-y-3">
+                      <div>
+                        <p className="font-bold text-emerald-500">{inv.fromName}</p>
+                        <p className="text-sm text-neutral-400">Seni <span className="text-white font-medium">{inv.roomName}</span> odasına davet etti.</p>
+                      </div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => handleInvitation(inv, 'accepted')}
+                          className="flex-1 py-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
+                        >
+                          <Check size={16} /> Kabul Et
+                        </button>
+                        <button
+                          onClick={() => handleInvitation(inv, 'declined')}
+                          className="flex-1 py-2 bg-neutral-700 hover:bg-neutral-600 rounded-xl font-bold text-sm flex items-center justify-center gap-2"
+                        >
+                          <Trash2 size={16} /> Reddet
+                        </button>
+                      </div>
+                    </div>
+                  ))
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <style>{`
+        .custom-scrollbar::-webkit-scrollbar {
+          width: 6px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-track {
+          background: transparent;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+          background: rgba(255, 255, 255, 0.1);
+          border-radius: 10px;
+        }
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+          background: rgba(255, 255, 255, 0.2);
+        }
+      `}</style>
+      {/* Room Settings Modal */}
+      <AnimatePresence>
+        {activeRoom && user && isRoomSettingsOpen && (
+          <RoomSettingsModal
+            isOpen={isRoomSettingsOpen}
+            onClose={() => setIsRoomSettingsOpen(false)}
+            room={activeRoom}
+            user={user}
+            allUsers={allUsers}
+            onLeaveRoom={() => setActiveRoom(null)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Accessibility & Screen Reader Settings Modal */}
+      <AccessibilitySettingsModal
+        isOpen={isAccessibilityModalOpen}
+        onClose={() => setIsAccessibilityModalOpen(false)}
+      />
+    </div>
+  );
+}

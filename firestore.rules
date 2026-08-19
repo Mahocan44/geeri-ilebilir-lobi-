@@ -1,0 +1,252 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // ===============================================================
+    // Assumed Data Model
+    // ===============================================================
+    //
+    // Collection: users
+    // Document ID: {userId}
+    // Fields:
+    //   - uid: string (required)
+    //   - displayName: string (required)
+    //   - photoURL: string (optional)
+    //   - email: string (required)
+    //   - lastSeen: timestamp (optional)
+    //
+    // Collection: rooms
+    // Document ID: {roomId}
+    // Fields:
+    //   - name: string (required, max 50)
+    //   - gameType: string (required)
+    //   - createdBy: string (required, immutable)
+    //   - creatorName: string (required)
+    //   - createdAt: timestamp (required, immutable)
+    //   - status: string (required, enum: ['waiting', 'playing', 'finished'])
+    //   - players: list (max 10)
+    //
+    // Collection: rooms/{roomId}/messages
+    // Document ID: {messageId}
+    // Fields:
+    //   - senderId: string (required, immutable)
+    //   - senderName: string (required)
+    //   - text: string (required, max 500)
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // Collection: invitations
+    // Document ID: {invitationId}
+    // Fields:
+    //   - fromId: string (required, immutable)
+    //   - fromName: string (required)
+    //   - toId: string (required, immutable)
+    //   - roomId: string (required, immutable)
+    //   - roomName: string (required)
+    //   - status: string (required, enum: ['pending', 'accepted', 'declined'])
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // Collection: friendships
+    // Document ID: {friendshipId}
+    // Fields:
+    //   - user1Id: string (required, immutable)
+    //   - user2Id: string (required, immutable)
+    //   - status: string (required, enum: ['pending', 'accepted'])
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // Collection: privateMessages
+    // Document ID: {messageId}
+    // Fields:
+    //   - fromId: string (required, immutable)
+    //   - toId: string (required, immutable)
+    //   - text: string (required, max 500)
+    //   - timestamp: timestamp (required, immutable)
+    //
+    // ===============================================================
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    function isValidEmail(email) {
+      return email is string && email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    function isAdmin() {
+      return isAuthenticated() &&
+        (get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin' ||
+          (request.auth.token.email == "canmaho425@gmail.com" && request.auth.token.email_verified == true));
+    }
+
+    // ===============================================================
+    // Domain Validators
+    // ===============================================================
+    function isValidUser(data) {
+      return hasOnlyAllowedFields(['uid', 'displayName', 'photoURL', 'email', 'lastSeen', 'stats']) &&
+             data.uid is string && data.uid == request.auth.uid &&
+             data.displayName is string && data.displayName.size() > 0 && data.displayName.size() < 100 &&
+             data.email is string &&
+             (!('photoURL' in data) || data.photoURL == null || data.photoURL is string) &&
+             (!('lastSeen' in data) || data.lastSeen == null || data.lastSeen is timestamp) &&
+             (!('stats' in data) || data.stats == null || data.stats is map);
+    }
+
+    function isValidRoom(data) {
+      let requiredFields = ['name', 'gameType', 'createdBy', 'creatorName', 'createdAt', 'status', 'players'];
+      return data.keys().hasAll(requiredFields) &&
+             data.name is string && data.name.size() > 0 && data.name.size() <= 100 &&
+             data.gameType in ['Genel', 'Tombala', 'Katil Kim', 'Amiral Batti', 'Sesli Pist', 'Bilgi Yarisi', '21 (Blackjack)', 'Krallik Savaslari', 'Bereketli Ciftlik'] &&
+             data.createdBy is string &&
+             data.creatorName is string &&
+             data.createdAt is timestamp &&
+             data.status in ['waiting', 'playing', 'finished'] &&
+             data.players is list && data.players.size() <= 10;
+    }
+
+    function isValidMessage(data) {
+      return hasOnlyAllowedFields(['senderId', 'senderName', 'text', 'timestamp']) &&
+             data.senderId is string && data.senderId == request.auth.uid &&
+             data.senderName is string && data.senderName.size() > 0 && data.senderName.size() <= 100 &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 500 &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidInvitation(data) {
+      return hasOnlyAllowedFields(['fromId', 'fromName', 'toId', 'roomId', 'roomName', 'status', 'timestamp']) &&
+             data.fromId is string &&
+             data.fromName is string && data.fromName.size() > 0 && data.fromName.size() <= 100 &&
+             data.toId is string &&
+             data.roomId is string &&
+             data.roomName is string && data.roomName.size() > 0 && data.roomName.size() <= 50 &&
+             data.status in ['pending', 'accepted', 'declined'] &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidFriendship(data) {
+      return hasOnlyAllowedFields(['user1Id', 'user2Id', 'status', 'timestamp']) &&
+             data.user1Id is string &&
+             data.user2Id is string &&
+             data.status in ['pending', 'accepted'] &&
+             data.timestamp is timestamp;
+    }
+
+    function isValidPrivateMessage(data) {
+      return (hasOnlyAllowedFields(['fromId', 'toId', 'text', 'timestamp']) || hasOnlyAllowedFields(['fromId', 'toId', 'text', 'timestamp', 'read'])) &&
+             data.fromId is string && data.fromId == request.auth.uid &&
+             data.toId is string &&
+             data.text is string && data.text.size() > 0 && data.text.size() <= 500 &&
+             data.timestamp is timestamp &&
+             (!('read' in data) || data.read is bool);
+    }
+
+    // ===============================================================
+    // Match Rules
+    // ===============================================================
+
+    match /users/{userId} {
+      allow read: if isAuthenticated();
+      allow create: if isOwner(userId) && isValidUser(request.resource.data);
+      allow update: if isOwner(userId) && isValidUser(request.resource.data) && request.resource.data.uid == resource.data.uid;
+    }
+
+    match /friendships/{friendshipId} {
+      allow read: if isAuthenticated() && (resource.data.user1Id == request.auth.uid || resource.data.user2Id == request.auth.uid);
+      allow create: if isAuthenticated() && isValidFriendship(request.resource.data) && (request.resource.data.user1Id == request.auth.uid || request.resource.data.user2Id == request.auth.uid);
+      allow update: if isAuthenticated() && isValidFriendship(request.resource.data) && 
+                    (resource.data.user1Id == request.auth.uid || resource.data.user2Id == request.auth.uid) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']);
+      allow delete: if isAuthenticated() && (resource.data.user1Id == request.auth.uid || resource.data.user2Id == request.auth.uid);
+    }
+
+    match /privateMessages/{messageId} {
+      allow read: if isAuthenticated() && (resource.data.fromId == request.auth.uid || resource.data.toId == request.auth.uid);
+      allow create: if isAuthenticated() && isValidPrivateMessage(request.resource.data);
+      allow update: if isAuthenticated() && 
+                    (resource.data.toId == request.auth.uid) &&
+                    request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read']) &&
+                    request.resource.data.read is bool;
+      allow delete: if isAuthenticated() && (resource.data.fromId == request.auth.uid || resource.data.toId == request.auth.uid);
+    }
+
+    match /invitations/{invitationId} {
+      allow read: if isAuthenticated() && (resource.data.toId == request.auth.uid || resource.data.fromId == request.auth.uid);
+      allow create: if isAuthenticated() && isValidInvitation(request.resource.data) && request.resource.data.fromId == request.auth.uid;
+      allow update: if isAuthenticated() && isValidInvitation(request.resource.data) &&
+                    (
+                      (resource.data.toId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status'])) ||
+                      (resource.data.fromId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status']))
+                    );
+      allow delete: if isAuthenticated() && (resource.data.toId == request.auth.uid || resource.data.fromId == request.auth.uid);
+    }
+
+    match /rooms/{roomId} {
+      allow read: if isAuthenticated();
+      allow create: if isAuthenticated() && isValidRoom(request.resource.data) && request.resource.data.createdBy == request.auth.uid;
+      allow update: if isAuthenticated() && isValidRoom(request.resource.data) &&
+                    (
+                      // Room host can update room details, transfer ownership, start/stop games, manage bots
+                      (resource.data.createdBy == request.auth.uid) ||
+                      // Players can join, leave, or submit game state moves
+                      (request.auth.uid in resource.data.players || request.auth.uid in request.resource.data.players)
+                    ) &&
+                    // Ensure immutable properties
+                    request.resource.data.createdAt == resource.data.createdAt &&
+                    request.resource.data.gameType == resource.data.gameType;
+      allow delete: if isAuthenticated() && (resource.data.createdBy == request.auth.uid || resource.data.players.size() == 0);
+
+      match /messages/{messageId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidMessage(request.resource.data);
+      }
+
+      match /sesliPistPlayers/{playerId} {
+        allow read: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.players.hasAll([request.auth.uid]) || get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'finished');
+        allow create: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow update: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.players.hasAll([request.auth.uid]) || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow delete: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+      }
+
+      match /tombalaPlayers/{playerId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow update: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow delete: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+      }
+
+      match /katilKimPlayers/{playerId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow update: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow delete: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+      }
+
+      match /battleshipPlayers/{playerId} {
+        allow read: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.players.hasAll([request.auth.uid]) || get(/databases/$(database)/documents/rooms/$(roomId)).data.status == 'finished');
+        allow create: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow update: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.players.hasAll([request.auth.uid]) || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+        allow delete: if isAuthenticated() && (playerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+      }
+
+      match /voicePeers/{peerId} {
+        allow read: if isAuthenticated();
+        allow create, update: if isAuthenticated() && peerId == request.auth.uid;
+        allow delete: if isAuthenticated() && (peerId == request.auth.uid || get(/databases/$(database)/documents/rooms/$(roomId)).data.createdBy == request.auth.uid);
+      }
+
+      match /voiceSignals/{signalId} {
+        allow read: if isAuthenticated() && (resource.data.targetId == request.auth.uid || resource.data.senderId == request.auth.uid);
+        allow create: if isAuthenticated() && request.resource.data.senderId == request.auth.uid;
+        allow delete: if isAuthenticated() && (resource.data.senderId == request.auth.uid || resource.data.targetId == request.auth.uid);
+      }
+    }
+  }
+}

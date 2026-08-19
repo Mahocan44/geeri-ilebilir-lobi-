@@ -1,0 +1,10 @@
+{
+  "name": "erişilebilir lobi 4.0 ",
+  "description": "Görme engelliler için erişilebilir, çevrimiçi oyun lobisi.",
+  "requestFramePermissions": [
+    "microphone"
+  ],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

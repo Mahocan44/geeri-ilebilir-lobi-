@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Erisilebilir Lobi</string>
+    <string name="title_activity_main">Erisilebilir Lobi</string>
+    <string name="package_name">com.erisilebilir.lobi</string>
+    <string name="custom_url_scheme">com.erisilebilir.lobi</string>
+</resources>

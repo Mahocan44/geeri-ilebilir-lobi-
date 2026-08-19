@@ -1,0 +1,131 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "User Profile",
+      "description": "User profile information",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "photoURL": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "lastSeen": { "type": "string", "format": "date-time" },
+        "stats": { "type": "object" }
+      },
+      "required": ["uid", "displayName", "email"]
+    },
+    "Room": {
+      "title": "Game Room",
+      "description": "A room for playing games",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "gameType": { "type": "string" },
+        "createdBy": { "type": "string" },
+        "creatorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["waiting", "playing", "finished"] },
+        "players": { "type": "array", "items": { "type": "string" } },
+        "botIds": { "type": "array", "items": { "type": "string" } },
+        "botNames": { "type": "object" }
+      },
+      "required": ["name", "gameType", "createdBy", "status"]
+    },
+    "Message": {
+      "title": "Chat Message",
+      "description": "A message in a room chat",
+      "type": "object",
+      "properties": {
+        "senderId": { "type": "string" },
+        "senderName": { "type": "string" },
+        "text": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["senderId", "senderName", "text", "timestamp"]
+    },
+    "Invitation": {
+      "title": "Game Invitation",
+      "description": "An invitation to join a game room",
+      "type": "object",
+      "properties": {
+        "fromId": { "type": "string" },
+        "fromName": { "type": "string" },
+        "toId": { "type": "string" },
+        "roomId": { "type": "string" },
+        "roomName": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromId", "fromName", "toId", "roomId", "roomName", "status", "timestamp"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "A friendship between two users",
+      "type": "object",
+      "properties": {
+        "user1Id": { "type": "string" },
+        "user2Id": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted"] },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["user1Id", "user2Id", "status", "timestamp"]
+    },
+    "PrivateMessage": {
+      "title": "Private Message",
+      "description": "A private message between two users",
+      "type": "object",
+      "properties": {
+        "fromId": { "type": "string" },
+        "toId": { "type": "string" },
+        "text": { "type": "string" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "read": { "type": "boolean" }
+      },
+      "required": ["fromId", "toId", "text", "timestamp"]
+    },
+    "BattleshipPlayerData": {
+      "title": "Battleship Player Data",
+      "description": "Private data for a player in Battleship",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "displayName": { "type": "string" },
+        "ships": { "type": "array" },
+        "shots": { "type": "object" },
+        "isReady": { "type": "boolean" }
+      },
+      "required": ["id", "displayName", "ships", "shots", "isReady"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserProfile",
+      "description": "User profiles"
+    },
+    "/rooms/{roomId}": {
+      "schema": "Room",
+      "description": "Game rooms"
+    },
+    "/rooms/{roomId}/messages/{messageId}": {
+      "schema": "Message",
+      "description": "Room chat messages"
+    },
+    "/rooms/{roomId}/battleshipPlayers/{playerId}": {
+      "schema": "BattleshipPlayerData",
+      "description": "Private player data for Battleship"
+    },
+    "/invitations/{invitationId}": {
+      "schema": "Invitation",
+      "description": "Game invitations"
+    },
+    "/friendships/{friendshipId}": {
+      "schema": "Friendship",
+      "description": "User friendships"
+    },
+    "/privateMessages/{messageId}": {
+      "schema": "PrivateMessage",
+      "description": "Private messages"
+    }
+  }
+}
