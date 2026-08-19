@@ -34,11 +34,12 @@ jobs:
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.10.2'
+          validate-wrappers: false
 
       - name: Setup Android SDK Tools
         uses: android-actions/setup-android@v3
 
-      - name: Accept Licenses & Install Android 34 SDK
+      - name: Accept Licenses & Install Android SDK
         run: |
           yes | sdkmanager --licenses || true
           sdkmanager "platforms;android-34" "build-tools;34.0.0" "platform-tools"
@@ -51,6 +52,10 @@ jobs:
 
       - name: Sync Capacitor Android
         run: npx cap sync android
+
+      - name: Regenerate Official Gradle Wrapper
+        working-directory: android
+        run: gradle wrapper --gradle-version 8.10.2 --distribution-type all
 
       - name: Build Debug APK with Gradle
         working-directory: android
