@@ -336,9 +336,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     if (cleanLogsList.length > 0) {
       const combinedAnnouncement = cleanLogsList.join('. ');
       announce(combinedAnnouncement, 'polite');
-      if (ttsActive) {
-        speak(combinedAnnouncement, true);
-      }
     }
   }, [state?.logs, myPlayer?.displayName, state?.activePlayerId, user.uid, ttsActive]);
 

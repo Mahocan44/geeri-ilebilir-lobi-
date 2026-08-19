@@ -31,7 +31,8 @@ import {
   deleteDoc, 
   updateDoc, 
   arrayUnion, 
-  arrayRemove 
+  arrayRemove,
+  limit 
 } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -72,7 +73,8 @@ export {
   deleteDoc, 
   updateDoc, 
   arrayUnion, 
-  arrayRemove 
+  arrayRemove,
+  limit 
 };
 export type { User };
 

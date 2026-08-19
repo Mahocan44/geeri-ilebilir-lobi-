@@ -25,6 +25,7 @@ import {
   updateDoc,
   arrayUnion,
   arrayRemove,
+  limit,
   User,
   handleFirestoreError,
   OperationType
@@ -70,7 +71,18 @@ export default function App() {
   const [isInvitationsOpen, setIsInvitationsOpen] = useState(false);
   const [isAccessibilityModalOpen, setIsAccessibilityModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
-  const [guestName, setGuestName] = useState('');
+  const [guestName, setGuestName] = useState(() => {
+    try {
+      const saved = localStorage.getItem('bulu_last_username');
+      if (saved) return saved;
+      const stored = localStorage.getItem('bulu_guest_user');
+      if (stored) {
+        const parsed = JSON.parse(stored);
+        if (parsed?.displayName) return parsed.displayName;
+      }
+    } catch (e) {}
+    return '';
+  });
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const announceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -143,7 +155,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'));
+    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(40));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const roomsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Room));
       setRooms(roomsData);
@@ -170,7 +182,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'users'));
+    const q = query(collection(db, 'users'), limit(60));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const usersData = snapshot.docs.map(doc => doc.data() as UserProfile);
       setAllUsers(usersData);
@@ -448,7 +460,9 @@ export default function App() {
         await signInWithRedirect(auth, googleProvider);
       } catch (redirectErr: any) {
         console.warn('Google redirect hatası:', redirectErr);
-        announce('Google girişi tamamlanamadı. İsim ile Hızlı Giriş yapabilirsiniz.');
+        announce('Google güvenlik politikası mobil WebView uygulamasında doğrudan girişi kısıtlamaktadır. Lütfen takma adınızı girip "Hemen Oyuna Gir" butonunu kullanın.');
+        const inputEl = document.getElementById('guest-name-input');
+        inputEl?.focus();
       }
     } finally {
       setIsLoggingIn(false);
@@ -461,6 +475,11 @@ export default function App() {
     setIsLoggingIn(true);
     announce(`${chosenName} olarak giriş yapılıyor...`);
     
+    // Save last username
+    try {
+      localStorage.setItem('bulu_last_username', chosenName);
+    } catch (e) {}
+
     // Create robust guest user profile
     const fallbackUid = `guest_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
     const guestUserObj = {

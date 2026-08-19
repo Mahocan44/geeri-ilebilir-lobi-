@@ -129,13 +129,11 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
     return 'Oyuncu';
   }, [user, room.botNames, allUsers]);
 
-  // Read aloud helper for TTS
+  // Read aloud helper for TTS & Screen Reader
   const speakOrAnnounce = useCallback((text: string, assertive = false) => {
+    if (!text || !text.trim()) return;
     announce(text, assertive ? 'assertive' : 'polite');
-    if (autoTtsEnabled) {
-      speak(text);
-    }
-  }, [autoTtsEnabled]);
+  }, []);
 
   // 1. Initialize Game (Host only)
   const initializeGame = async () => {

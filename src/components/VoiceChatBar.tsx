@@ -228,7 +228,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       setIsConnecting(false);
       setIsConnected(false);
       const errMsg = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError'
-        ? 'Mikrofon izni verilmedi. Lütfen tarayıcı ayarlarından mikrofon iznini açın.'
+        ? 'Mikrofon izni verilmedi. Lütfen uygulama veya cihaz ayarlarından mikrofon iznine izin verip Tekrar Dene butonuna basın.'
         : 'Mikrofon başlatılamadı: ' + (err.message || 'Bilinmeyen hata');
       setMicPermissionError(errMsg);
       globalAnnounce(errMsg, 'assertive');
@@ -758,11 +758,22 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
 
       {/* Permission Error Message */}
       {micPermissionError && (
-        <div className="mt-2 p-2 bg-rose-500/20 border border-rose-500/40 rounded text-xs text-rose-300 flex items-center justify-between">
+        <div className="mt-2 p-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
           <span>{micPermissionError}</span>
-          <button onClick={() => setMicPermissionError(null)} className="text-rose-400 hover:text-white ml-2">
-            Kapat
-          </button>
+          <div className="flex items-center gap-2 self-end sm:self-auto">
+            <button 
+              onClick={joinVoiceChannel}
+              className="px-2.5 py-1 bg-rose-600 hover:bg-rose-500 text-white font-medium rounded-lg text-xs transition active:scale-95"
+            >
+              Tekrar Dene
+            </button>
+            <button 
+              onClick={() => setMicPermissionError(null)} 
+              className="px-2 py-1 bg-slate-800 hover:bg-slate-700 text-slate-300 rounded-lg text-xs transition"
+            >
+              Kapat
+            </button>
+          </div>
         </div>
       )}
 

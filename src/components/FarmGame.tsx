@@ -103,14 +103,11 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     });
   }, [selectedPlotIndex]);
 
-  // Safe voice speech handler
+  // Safe voice & screen reader speech handler
   const playSpeech = useCallback((text: string, priority: boolean = false) => {
+    if (!text || !text.trim()) return;
     if (ttsActive) {
-      if (priority) {
-        announce(text);
-      } else {
-        speak(text);
-      }
+      announce(text, priority ? 'assertive' : 'polite');
     }
   }, [ttsActive]);
 
