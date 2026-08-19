@@ -1,5 +1,5 @@
 import { initializeApp } from 'firebase/app';
-import { getAuth, GoogleAuthProvider, signInWithPopup, signOut, onAuthStateChanged, User } from 'firebase/auth';
+import { getAuth, GoogleAuthProvider, signInWithPopup, signInWithRedirect, getRedirectResult, signInAnonymously, updateProfile, signOut, onAuthStateChanged, User } from 'firebase/auth';
 import { getFirestore, doc, setDoc, getDoc, collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, Timestamp, getDocFromServer, where, or, deleteDoc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
@@ -8,7 +8,32 @@ export const auth = getAuth(app);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const googleProvider = new GoogleAuthProvider();
 
-export { signInWithPopup, signOut, onAuthStateChanged, doc, setDoc, getDoc, collection, query, orderBy, onSnapshot, addDoc, serverTimestamp, Timestamp, getDocFromServer, where, or, deleteDoc, updateDoc, arrayUnion, arrayRemove };
+export { 
+  signInWithPopup, 
+  signInWithRedirect, 
+  getRedirectResult, 
+  signInAnonymously, 
+  updateProfile, 
+  signOut, 
+  onAuthStateChanged, 
+  doc, 
+  setDoc, 
+  getDoc, 
+  collection, 
+  query, 
+  orderBy, 
+  onSnapshot, 
+  addDoc, 
+  serverTimestamp, 
+  Timestamp, 
+  getDocFromServer, 
+  where, 
+  or, 
+  deleteDoc, 
+  updateDoc, 
+  arrayUnion, 
+  arrayRemove 
+};
 export type { User };
 
 export enum OperationType {

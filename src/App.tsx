@@ -4,6 +4,8 @@ import {
   db, 
   googleProvider, 
   signInWithPopup, 
+  signInAnonymously,
+  updateProfile,
   signOut, 
   onAuthStateChanged, 
   doc, 
@@ -66,6 +68,8 @@ export default function App() {
   const [isInvitationsOpen, setIsInvitationsOpen] = useState(false);
   const [isAccessibilityModalOpen, setIsAccessibilityModalOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
+  const [guestName, setGuestName] = useState('');
+  const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const announceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
@@ -396,11 +400,50 @@ export default function App() {
   }, [activeRoom?.id, user?.uid]);
 
   const handleLogin = async () => {
+    setIsLoggingIn(true);
+    announce('Google ile giriş yapılıyor...');
     try {
       await signInWithPopup(auth, googleProvider);
+    } catch (error: any) {
+      console.warn('Google giriş hatası:', error);
+      const errMsg = error?.message || '';
+      if (errMsg.includes('popup-closed-by-user') || errMsg.includes('cancelled')) {
+        announce('Giriş penceresi kapatıldı.');
+      } else {
+        announce('Google girişi tamamlanamadı. İsim ile Hızlı Giriş yapabilirsiniz.');
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  const handleGuestLogin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const chosenName = guestName.trim() || 'Oyuncu';
+    setIsLoggingIn(true);
+    announce(`${chosenName} olarak giriş yapılıyor...`);
+    try {
+      const userCredential = await signInAnonymously(auth);
+      if (userCredential.user) {
+        await updateProfile(userCredential.user, {
+          displayName: chosenName
+        });
+        const userDoc = doc(db, 'users', userCredential.user.uid);
+        await setDoc(userDoc, {
+          uid: userCredential.user.uid,
+          displayName: chosenName,
+          photoURL: '',
+          email: '',
+          lastSeen: serverTimestamp()
+        }, { merge: true });
+        setUser({ ...userCredential.user, displayName: chosenName });
+        announce(`Hoş geldiniz, ${chosenName}!`);
+      }
     } catch (error) {
-      console.error('Giriş hatası:', error);
-      announce('Giriş yapılamadı. Lütfen tekrar deneyin.');
+      console.error('Hızlı giriş hatası:', error);
+      announce('Hızlı giriş yapılamadı. Lütfen tekrar deneyin.');
+    } finally {
+      setIsLoggingIn(false);
     }
   };
 
@@ -663,24 +706,67 @@ export default function App() {
 
   if (!user) {
     return (
-      <div className="min-h-screen bg-neutral-900 text-white flex flex-col items-center justify-center p-4 font-sans">
+      <div className="min-h-screen bg-neutral-950 text-white flex flex-col items-center justify-center p-4 font-sans selection:bg-emerald-500 selection:text-black">
         <div aria-live="polite" className="sr-only fixed top-0 left-0">{announcement}</div>
+        
         <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="max-w-md w-full text-center space-y-8"
+          initial={{ opacity: 0, scale: 0.95 }}
+          animate={{ opacity: 1, scale: 1 }}
+          transition={{ duration: 0.3 }}
+          className="max-w-md w-full text-center space-y-6 bg-neutral-900/90 border border-white/10 p-8 rounded-3xl backdrop-blur-xl shadow-2xl"
         >
-          <h1 className="text-6xl font-bold tracking-tighter text-emerald-500 mb-2">BULU</h1>
-          <p className="text-xl text-neutral-400">Erişilebilir Oyun Lobisi</p>
+          <div className="space-y-2">
+            <h1 className="text-5xl font-black tracking-tighter text-emerald-400">BULU</h1>
+            <p className="text-lg text-neutral-300 font-medium">Erişilebilir Çok Oyunculu Lobi</p>
+          </div>
+
+          <form onSubmit={handleGuestLogin} className="space-y-4 pt-2 text-left">
+            <div>
+              <label htmlFor="guest-name-input" className="block text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-1.5">
+                Kullanıcı / Oyuncu Adınız
+              </label>
+              <input
+                id="guest-name-input"
+                type="text"
+                value={guestName}
+                onChange={(e) => setGuestName(e.target.value)}
+                placeholder="Örn: Mahmut, Can, Kaptan..."
+                maxLength={24}
+                className="w-full px-4 py-3.5 bg-neutral-800 border border-white/10 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-base"
+                aria-label="Oyundaki takma adınızı girin"
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={isLoggingIn}
+              className="w-full py-4 px-6 bg-emerald-500 text-black rounded-2xl font-black text-lg flex items-center justify-center gap-3 hover:bg-emerald-400 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50"
+              aria-label="İsim ile hemen oyna"
+            >
+              <Gamepad2 size={22} />
+              {guestName.trim() ? `${guestName.trim()} Olarak Başla` : 'Hemen Oyuna Gir'}
+            </button>
+          </form>
+
+          <div className="relative flex py-2 items-center">
+            <div className="flex-grow border-t border-white/10"></div>
+            <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-neutral-500">veya</span>
+            <div className="flex-grow border-t border-white/10"></div>
+          </div>
+
           <button
             onClick={handleLogin}
-            className="w-full py-4 px-6 bg-white text-black rounded-2xl font-bold text-xl flex items-center justify-center gap-3 hover:bg-emerald-400 transition-colors focus:ring-4 focus:ring-emerald-500 outline-none"
+            disabled={isLoggingIn}
+            className="w-full py-3.5 px-6 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-2xl font-bold text-base flex items-center justify-center gap-3 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-500 outline-none disabled:opacity-50"
             aria-label="Google ile giriş yap"
           >
-            <LogIn size={24} />
+            <LogIn size={20} className="text-emerald-400" />
             Google ile Giriş Yap
           </button>
-          <p className="text-sm text-neutral-500 italic">Görme engelliler için tam erişilebilir deneyim.</p>
+
+          <p className="text-xs text-neutral-500 leading-relaxed">
+            Ekran okuyucular (TalkBack, NVDA, Jaws) ve klavye/dokunmatik için tam erişilebilir olarak tasarlanmıştır.
+          </p>
         </motion.div>
       </div>
     );
