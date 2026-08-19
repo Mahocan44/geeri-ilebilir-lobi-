@@ -82,22 +82,48 @@ export default function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Check if user is stored locally in localStorage (offline/APK fast restore)
+    const storedUser = localStorage.getItem('bulu_guest_user');
+    if (storedUser) {
+      try {
+        const parsed = JSON.parse(storedUser);
+        if (parsed?.uid && parsed?.displayName) {
+          setUser(parsed as any);
+        }
+      } catch (e) {
+        console.warn('Local user restore error:', e);
+      }
+    }
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       if (firebaseUser) {
         setUser(firebaseUser);
-        const userDoc = doc(db, 'users', firebaseUser.uid);
-        await setDoc(userDoc, {
+        localStorage.setItem('bulu_guest_user', JSON.stringify({
           uid: firebaseUser.uid,
-          displayName: firebaseUser.displayName || 'İsimsiz Oyuncu',
-          photoURL: firebaseUser.photoURL || '',
+          displayName: firebaseUser.displayName || 'Oyuncu',
           email: firebaseUser.email || '',
-          lastSeen: serverTimestamp()
-        }, { merge: true });
+          photoURL: firebaseUser.photoURL || ''
+        }));
+        try {
+          const userDoc = doc(db, 'users', firebaseUser.uid);
+          await setDoc(userDoc, {
+            uid: firebaseUser.uid,
+            displayName: firebaseUser.displayName || 'İsimsiz Oyuncu',
+            photoURL: firebaseUser.photoURL || '',
+            email: firebaseUser.email || '',
+            lastSeen: serverTimestamp()
+          }, { merge: true });
+        } catch (dbErr) {
+          console.warn('User profile sync error:', dbErr);
+        }
         announce('Giriş yapıldı. Hoş geldiniz, ' + (firebaseUser.displayName || 'Oyuncu'));
       } else {
-        setUser(null);
-        setActiveRoom(null);
-        announce('Çıkış yapıldı.');
+        const currentLocal = localStorage.getItem('bulu_guest_user');
+        if (!currentLocal) {
+          setUser(null);
+          setActiveRoom(null);
+          announce('Çıkış yapıldı.');
+        }
       }
     });
     return () => unsubscribe();
@@ -422,32 +448,55 @@ export default function App() {
     const chosenName = guestName.trim() || 'Oyuncu';
     setIsLoggingIn(true);
     announce(`${chosenName} olarak giriş yapılıyor...`);
+    
+    // Create robust guest user profile
+    const fallbackUid = `guest_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
+    const guestUserObj = {
+      uid: fallbackUid,
+      displayName: chosenName,
+      photoURL: '',
+      email: '',
+      isAnonymous: true
+    };
+
     try {
+      // Try anonymous signIn if allowed by auth backend
       const userCredential = await signInAnonymously(auth);
-      if (userCredential.user) {
-        await updateProfile(userCredential.user, {
-          displayName: chosenName
-        });
-        const userDoc = doc(db, 'users', userCredential.user.uid);
-        await setDoc(userDoc, {
-          uid: userCredential.user.uid,
-          displayName: chosenName,
-          photoURL: '',
-          email: '',
-          lastSeen: serverTimestamp()
-        }, { merge: true });
-        setUser({ ...userCredential.user, displayName: chosenName });
-        announce(`Hoş geldiniz, ${chosenName}!`);
+      if (userCredential?.user) {
+        guestUserObj.uid = userCredential.user.uid;
+        try {
+          await updateProfile(userCredential.user, { displayName: chosenName });
+        } catch (pErr) {
+          console.warn('Profile update warning:', pErr);
+        }
       }
-    } catch (error) {
-      console.error('Hızlı giriş hatası:', error);
-      announce('Hızlı giriş yapılamadı. Lütfen tekrar deneyin.');
-    } finally {
-      setIsLoggingIn(false);
+    } catch (authError) {
+      console.warn('Firebase anonymous auth warning (using direct guest session):', authError);
     }
+
+    try {
+      localStorage.setItem('bulu_guest_user', JSON.stringify(guestUserObj));
+      setUser(guestUserObj as any);
+
+      // Save or update in firestore database
+      const userDoc = doc(db, 'users', guestUserObj.uid);
+      await setDoc(userDoc, {
+        uid: guestUserObj.uid,
+        displayName: chosenName,
+        photoURL: '',
+        email: '',
+        lastSeen: serverTimestamp()
+      }, { merge: true });
+    } catch (dbErr) {
+      console.warn('User firestore sync notice:', dbErr);
+    }
+
+    announce(`Hoş geldiniz, ${chosenName}!`);
+    setIsLoggingIn(false);
   };
 
   const handleLogout = async () => {
+    localStorage.removeItem('bulu_guest_user');
     if (activeRoom && user) {
       if (activeRoom.createdBy === user.uid) {
         try {
@@ -465,7 +514,14 @@ export default function App() {
         }
       }
     }
-    await signOut(auth);
+    try {
+      await signOut(auth);
+    } catch (e) {
+      console.warn('Signout warning:', e);
+    }
+    setUser(null);
+    setActiveRoom(null);
+    announce('Çıkış yapıldı.');
   };
 
   const createRoom = async (e: React.FormEvent) => {
