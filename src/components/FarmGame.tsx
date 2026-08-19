@@ -67,6 +67,10 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
   const [activeTab, setActiveTab] = useState<'tarla' | 'hayvanlar' | 'pazar' | 'gelistirmeler' | 'skor'>('tarla');
   const [isProcessingAction, setIsProcessingAction] = useState<boolean>(false);
 
+  const stateRef = useRef<FarmState | undefined>(state);
+  stateRef.current = state;
+  const isBotExecutingRef = useRef<boolean>(false);
+
   const prevActivePlayerRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
   const prevLogsRef = useRef<string[] | null>(null);
@@ -147,15 +151,19 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     const botName = currentPlayer.displayName;
 
     const timer = setTimeout(async () => {
-      // Re-check state inside timeout
-      if (room.farmState?.activePlayerId !== botId || room.farmState.phase !== 'turn_action') return;
+      const latestState = stateRef.current;
+      if (!latestState || latestState.activePlayerId !== botId || latestState.phase !== 'turn_action') return;
+      if (isBotExecutingRef.current) return;
 
       try {
-        await executeBotFarmTurn(botId, botName, room.id, state);
+        isBotExecutingRef.current = true;
+        await executeBotFarmTurn(botId, botName, room.id, latestState);
       } catch (err) {
         console.error('Error executing bot farm turn:', err);
+      } finally {
+        isBotExecutingRef.current = false;
       }
-    }, 2800);
+    }, 2000);
 
     return () => clearTimeout(timer);
   }, [isHost, state?.phase, state?.activePlayerId, state?.currentTurn, room.id]);
@@ -1504,17 +1512,41 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
             {isMyTurn && <span className="text-xs px-2 py-0.5 bg-emerald-500 text-slate-950 font-bold rounded">SENİN SIRAN</span>}
           </div>
 
-          {isMyTurn && (
-            <button
-              id="btn-end-turn"
-              onClick={handleEndTurn}
-              disabled={isProcessingAction}
-              aria-label="Sıranı tamamla ve turu bitir"
-              className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm rounded-lg flex items-center gap-1.5 shadow transition-all active:scale-95 focus:ring-2 focus:ring-emerald-300 focus:outline-none"
-            >
-              Turu Bitir <ArrowRight className="w-4 h-4" />
-            </button>
-          )}
+          <div className="flex items-center gap-2">
+            {isMyTurn && (
+              <button
+                id="btn-end-turn"
+                onClick={handleEndTurn}
+                disabled={isProcessingAction}
+                aria-label="Sıranı tamamla ve turu bitir"
+                className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white font-bold text-xs sm:text-sm rounded-lg flex items-center gap-1.5 shadow transition-all active:scale-95 focus:ring-2 focus:ring-emerald-300 focus:outline-none"
+              >
+                Turu Bitir <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+            {!isMyTurn && isHost && activePlayer && (
+              <button
+                onClick={async () => {
+                  if (isProcessingAction || !state) return;
+                  setIsProcessingAction(true);
+                  try {
+                    const fallbackLogs = [...state.logs, `⏩ Oda sahibi ${activePlayer.displayName} oyuncusunun turunu ilerletti.`];
+                    await finishPlayerTurn(room.id, state, state.players, fallbackLogs, `${activePlayer.displayName} pas geçti.`);
+                  } catch (e) {
+                    console.error('Host force next turn error:', e);
+                  } finally {
+                    setIsProcessingAction(false);
+                  }
+                }}
+                disabled={isProcessingAction}
+                aria-label="Turu İlerlet (Oda Sahibi)"
+                title="Sıradaki oyuncuya / bota geç"
+                className="px-3 py-1.5 bg-slate-800 hover:bg-slate-700 text-amber-300 border border-amber-500/30 font-semibold text-xs rounded-lg flex items-center gap-1 transition-all active:scale-95"
+              >
+                <ArrowRight className="w-3.5 h-3.5" /> Turu İlerlet
+              </button>
+            )}
+          </div>
         </div>
       </div>
 

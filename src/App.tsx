@@ -4,6 +4,8 @@ import {
   db, 
   googleProvider, 
   signInWithPopup, 
+  signInWithRedirect,
+  getRedirectResult,
   signInAnonymously,
   updateProfile,
   signOut, 
@@ -82,6 +84,16 @@ export default function App() {
   const chatEndRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Check if user returned from Google Redirect login
+    getRedirectResult(auth).then((result) => {
+      if (result?.user) {
+        setUser(result.user);
+        announce(`Hoş geldiniz, ${result.user.displayName || 'Oyuncu'}!`);
+      }
+    }).catch((err) => {
+      console.warn('Redirect login result check:', err);
+    });
+
     // Check if user is stored locally in localStorage (offline/APK fast restore)
     const storedUser = localStorage.getItem('bulu_guest_user');
     if (storedUser) {
@@ -431,11 +443,11 @@ export default function App() {
     try {
       await signInWithPopup(auth, googleProvider);
     } catch (error: any) {
-      console.warn('Google giriş hatası:', error);
-      const errMsg = error?.message || '';
-      if (errMsg.includes('popup-closed-by-user') || errMsg.includes('cancelled')) {
-        announce('Giriş penceresi kapatıldı.');
-      } else {
+      console.warn('Google popup hatası, redirect deneniyor:', error);
+      try {
+        await signInWithRedirect(auth, googleProvider);
+      } catch (redirectErr: any) {
+        console.warn('Google redirect hatası:', redirectErr);
         announce('Google girişi tamamlanamadı. İsim ile Hızlı Giriş yapabilirsiniz.');
       }
     } finally {
