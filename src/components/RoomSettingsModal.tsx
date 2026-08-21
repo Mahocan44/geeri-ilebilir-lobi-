@@ -33,7 +33,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
   useEffect(() => {
     if (isOpen) {
       // Focus the heading when the modal opens for screen readers
-      headingRef.current?.focus();
+      headingRef.current?.focus({ preventScroll: true });
       
       // Prevent body scroll
       document.body.style.overflow = 'hidden';
@@ -49,12 +49,12 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
 
           if (e.shiftKey) {
             if (document.activeElement === firstElement) {
-              lastElement.focus();
+              lastElement.focus({ preventScroll: true });
               e.preventDefault();
             }
           } else {
             if (document.activeElement === lastElement) {
-              firstElement.focus();
+              firstElement.focus({ preventScroll: true });
               e.preventDefault();
             }
           }
@@ -101,7 +101,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
     
     if (room.gameType === 'Tombala') {
       try {
-        const players = [...room.players];
+        const players = [...(room.players || [])];
         
         // Initialize/reset cards and displayNames for all players (both human and bot)
         const updatePromises = players.map(playerId => {
@@ -137,7 +137,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
       }
     } else if (room.gameType === 'Katil Kim') {
       try {
-        const players = [...room.players];
+        const players = [...(room.players || [])];
         
         // Shuffle players
         for (let i = players.length - 1; i > 0; i--) {
@@ -201,7 +201,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
       }
     } else if (room.gameType === 'Amiral Batti') {
       try {
-        const players = [...room.players];
+        const players = [...(room.players || [])];
         const updatePromises = players.map(playerId => {
           const isBot = (room.botIds || []).includes(playerId);
           const displayName = getPlayerName(playerId);
@@ -235,7 +235,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
       }
     } else if (room.gameType === 'Sesli Pist') {
       try {
-        const players = [...room.players];
+        const players = [...(room.players || [])];
         const updatePromises = players.map(playerId => {
           const isBot = (room.botIds || []).includes(playerId);
           const displayName = getPlayerName(playerId);
@@ -299,7 +299,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
 
   const handleAddBot = async () => {
     if (!isHost) return;
-    if (room.players.length >= 8) {
+    if ((room.players || []).length >= 8) {
       alert('Masa dolu, daha fazla bot eklenemez.');
       return;
     }
@@ -458,9 +458,10 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
 
   const handleLeaveRoom = async () => {
     try {
-      if (isHost && room.players.length > 1) {
+      const playersList = room.players || [];
+      if (isHost && playersList.length > 1) {
         // If host leaves without transferring, transfer to the next player automatically
-        const nextPlayerId = room.players.find(id => id !== user.uid);
+        const nextPlayerId = playersList.find(id => id !== user.uid);
         const nextPlayer = allUsers.find(u => u.uid === nextPlayerId);
         if (nextPlayerId && nextPlayer) {
           await updateDoc(doc(db, 'rooms', room.id), {
@@ -469,7 +470,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
             creatorName: nextPlayer.displayName
           });
         }
-      } else if (isHost && room.players.length === 1) {
+      } else if (isHost && playersList.length === 1) {
         // If host is the only one, close the room
         await deleteDoc(doc(db, 'rooms', room.id));
       } else {
@@ -643,7 +644,7 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
                     <div className="space-y-2">
                       <button
                         onClick={() => {
-                          if (room.gameType === 'Amiral Batti' && room.players.length < 2) {
+                          if (room.gameType === 'Amiral Batti' && (room.players || []).length < 2) {
                             alert('Amiral Battı oynamak için en az 2 oyuncu gereklidir.');
                             return;
                           }

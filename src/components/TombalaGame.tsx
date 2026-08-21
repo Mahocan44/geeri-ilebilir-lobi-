@@ -7,6 +7,8 @@ import { Play, Square, Trophy, User as UserIcon, Pause, X, Volume2, VolumeX, Spa
 import { announce, speak, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface TombalaGameProps {
   room: Room;
@@ -39,13 +41,13 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   const autoDrawTimerRef = useRef<NodeJS.Timeout | null>(null);
   const isHost = room.createdBy === user.uid;
 
-  const state: TombalaState = room.tombalaState || {
-    drawnNumbers: [],
-    lastDrawn: null,
-    isPlaying: false,
-    cinko1Winner: null,
-    cinko2Winner: null,
-    tombalaWinner: null
+  const state: TombalaState = {
+    drawnNumbers: Array.isArray(room.tombalaState?.drawnNumbers) ? room.tombalaState.drawnNumbers : [],
+    lastDrawn: room.tombalaState?.lastDrawn ?? null,
+    isPlaying: room.tombalaState?.isPlaying ?? false,
+    cinko1Winner: room.tombalaState?.cinko1Winner ?? null,
+    cinko2Winner: room.tombalaState?.cinko2Winner ?? null,
+    tombalaWinner: room.tombalaState?.tombalaWinner ?? null
   };
 
   const myPlayer = players.find(p => p.id === user.uid);
@@ -133,8 +135,8 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
 
       if (autoMark && myPlayer?.cards?.[0]) {
         const myCard = myPlayer.cards[0];
-        const hasNumber = myCard.some(row => row.includes(drawnNum));
-        const alreadyMarked = myPlayer.markedNumbers?.includes(drawnNum);
+        const hasNumber = myCard.some(row => (row || []).includes(drawnNum));
+        const alreadyMarked = (myPlayer.markedNumbers || []).includes(drawnNum);
         if (hasNumber && !alreadyMarked) {
           markNumber(drawnNum);
         }
@@ -204,8 +206,8 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
     const lastDrawn = state.lastDrawn;
 
     bots.forEach(async (bot) => {
-      const hasNumber = bot.cards.some(card => card.some(row => row.includes(lastDrawn)));
-      const alreadyMarked = bot.markedNumbers?.includes(lastDrawn);
+      const hasNumber = (bot.cards || []).some(card => (card || []).some(row => (row || []).includes(lastDrawn)));
+      const alreadyMarked = (bot.markedNumbers || []).includes(lastDrawn);
 
       if (hasNumber && !alreadyMarked) {
         try {
@@ -227,8 +229,9 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   const drawNumber = useCallback(async () => {
     if (!isHost || !state.isPlaying || state.tombalaWinner) return;
 
+    const drawnList = state.drawnNumbers || [];
     const availableNumbers = Array.from({ length: 90 }, (_, i) => i + 1).filter(
-      n => !state.drawnNumbers.includes(n)
+      n => !drawnList.includes(n)
     );
 
     if (availableNumbers.length === 0) {
@@ -241,7 +244,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
 
     const randomIndex = Math.floor(Math.random() * availableNumbers.length);
     const drawn = availableNumbers[randomIndex];
-    const newDrawnNumbers = [...state.drawnNumbers, drawn];
+    const newDrawnNumbers = [...drawnList, drawn];
 
     try {
       await updateDoc(doc(db, 'rooms', room.id), {
@@ -281,8 +284,8 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
 
     cards.forEach(card => {
       let completedRows = 0;
-      card.forEach(row => {
-        if (row.every(n => markedNumbers.includes(n))) {
+      (card || []).forEach(row => {
+        if ((row || []).every(n => (markedNumbers || []).includes(n))) {
           completedRows++;
         }
       });
@@ -333,13 +336,13 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
 
   // Mark number on card - ONLY currently drawn number can be marked! If missed, it cannot be marked later.
   const markNumber = async (num: number) => {
-    if (myPlayer?.markedNumbers?.includes(num)) {
+    if ((myPlayer?.markedNumbers || []).includes(num)) {
       announce(`${num} sayısını zaten işaretlediniz.`, 'polite');
       return;
     }
 
     if (state.lastDrawn !== num) {
-      if (state.drawnNumbers.includes(num)) {
+      if ((state.drawnNumbers || []).includes(num)) {
         announce(`${num} sayısı önceki turlarda çekilmişti ve zamanında işaretlenmediği için artık işaretlenemez! Sadece en son çekilen sayıyı (${state.lastDrawn || 'yok'}) işaretleyebilirsiniz.`, 'assertive');
       } else {
         announce(`${num} sayısı henüz torbadan çıkmadı!`, 'assertive');
@@ -348,6 +351,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
     }
 
     soundEffects.playMarkNumber();
+    triggerHaptic('success');
     const newMarkedNumbers = [...(myPlayer?.markedNumbers || []), num];
 
     try {
@@ -370,8 +374,8 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
     if (!myPlayer || !myPlayer.cards?.[0]) return;
     const card = myPlayer.cards[0];
     let summary = `Kart Durumu: `;
-    card.forEach((row, i) => {
-      const missing = row.filter(n => !myPlayer.markedNumbers?.includes(n));
+    (card || []).forEach((row, i) => {
+      const missing = (row || []).filter(n => !(myPlayer.markedNumbers || []).includes(n));
       if (missing.length === 0) {
         summary += `${i + 1}. satır tamamlandı! `;
       } else {
@@ -383,11 +387,12 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   };
 
   const announceDrawnSummary = () => {
-    const last5 = state.drawnNumbers.slice(-5).reverse();
+    const drawn = state.drawnNumbers || [];
+    const last5 = drawn.slice(-5).reverse();
     if (last5.length === 0) {
       announce('Henüz hiç sayı çekilmedi.', 'assertive');
     } else {
-      announce(`Son çekilen sayılar: ${last5.join(', ')}. Toplam ${state.drawnNumbers.length} sayı çekildi.`, 'assertive');
+      announce(`Son çekilen sayılar: ${last5.join(', ')}. Toplam ${drawn.length} sayı çekildi.`, 'assertive');
     }
   };
 
@@ -475,7 +480,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
     }
     e.preventDefault();
     setFocusedCell({ rowIdx: nr, colIdx: nc });
-    document.getElementById(`tombala-cell-${nr}-${nc}`)?.focus();
+    document.getElementById(`tombala-cell-${nr}-${nc}`)?.focus({ preventScroll: true });
   };
 
   const pauseGame = async () => {
@@ -597,7 +602,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
                 </button>
               </>
             ) : (
-              !state.tombalaWinner && state.drawnNumbers.length > 0 && (
+              !state.tombalaWinner && (state.drawnNumbers || []).length > 0 && (
                 <button
                   onClick={resumeGame}
                   className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-sm flex items-center gap-2"
@@ -645,8 +650,8 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
               aria-label="Tombala Kartı, 3 satır 5 sütun"
             >
               {myPlayer.cards[0].map((row, rowIdx) => {
-                const rowCompleted = row.every(n => myPlayer.markedNumbers?.includes(n));
-                const markedCount = row.filter(n => myPlayer.markedNumbers?.includes(n)).length;
+                const rowCompleted = (row || []).every(n => (myPlayer.markedNumbers || []).includes(n));
+                const markedCount = (row || []).filter(n => (myPlayer.markedNumbers || []).includes(n)).length;
 
                 return (
                   <div key={rowIdx} className="space-y-1.5" role="row">
@@ -659,10 +664,10 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
                       )}
                     </div>
                     <div className="grid grid-cols-5 gap-2 sm:gap-3">
-                      {row.map((num, colIdx) => {
+                      {(row || []).map((num, colIdx) => {
                         const isCurrentDrawn = state.lastDrawn === num;
-                        const isPastDrawnMissed = state.drawnNumbers.includes(num) && state.lastDrawn !== num && !myPlayer.markedNumbers?.includes(num);
-                        const isMarked = myPlayer.markedNumbers?.includes(num);
+                        const isPastDrawnMissed = (state.drawnNumbers || []).includes(num) && state.lastDrawn !== num && !(myPlayer.markedNumbers || []).includes(num);
+                        const isMarked = (myPlayer.markedNumbers || []).includes(num);
                         const isFocused = focusedCell.rowIdx === rowIdx && focusedCell.colIdx === colIdx;
 
                         return (
@@ -783,7 +788,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
               {state.lastDrawn || '-'}
             </div>
             <p className="text-xs text-neutral-400">
-              Toplam {state.drawnNumbers.length} / 90 sayı çekildi
+              Toplam {(state.drawnNumbers || []).length} / 90 sayı çekildi
             </p>
           </div>
 
@@ -827,7 +832,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
           <div className="bg-neutral-900 border border-white/10 rounded-3xl p-5 space-y-3" aria-labelledby="all-drawn-heading">
             <div className="flex items-center justify-between">
               <h4 id="all-drawn-heading" className="text-xs font-black uppercase tracking-widest text-neutral-400">
-                Çıkan Sayılar ({state.drawnNumbers.length})
+                Çıkan Sayılar ({(state.drawnNumbers || []).length})
               </h4>
               <button
                 onClick={announceDrawnSummary}
@@ -842,10 +847,10 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
               role="list"
               aria-label="Çekilen tüm sayılar"
             >
-              {state.drawnNumbers.length === 0 ? (
+              {(state.drawnNumbers || []).length === 0 ? (
                 <p className="text-xs text-neutral-600 p-4 text-center w-full">Henüz taş çekilmedi.</p>
               ) : (
-                state.drawnNumbers.map(n => (
+                (state.drawnNumbers || []).map(n => (
                   <span
                     key={n}
                     role="listitem"
@@ -950,6 +955,57 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Tombala"
+        isMyTurn={isHost && state.isPlaying}
+        turnNotice={state.lastDrawn ? `Son Çıkan Sayı: ${state.lastDrawn}` : 'Sayı Çekilişi Bekleniyor'}
+        customStatus={<span>{(state.drawnNumbers || []).length}/90 Taş</span>}
+        onReadState={() => {
+          if (state.lastDrawn) {
+            announceRepeatLastDrawn();
+          } else {
+            announceCardSummary();
+          }
+        }}
+        primaryAction={
+          isHost && !state.isPlaying && (state.drawnNumbers || []).length === 0
+            ? {
+                label: 'Çekilişi Başlat',
+                onClick: async () => {
+                  await updateDoc(doc(db, 'rooms', room.id), {
+                    'tombalaState.isPlaying': true
+                  });
+                  drawNumber();
+                },
+                variant: 'success'
+              }
+            : isHost && state.isPlaying
+            ? {
+                label: 'Yeni Sayı Çek (Z)',
+                onClick: drawNumber,
+                variant: 'primary'
+              }
+            : {
+                label: 'Kartımı Oku (S)',
+                onClick: announceCardSummary,
+                variant: 'primary'
+              }
+        }
+        secondaryActions={[
+          {
+            id: 'repeat-last',
+            label: 'Son Sayı',
+            onClick: announceRepeatLastDrawn
+          },
+          {
+            id: 'cinko-status',
+            label: 'Skor',
+            onClick: announceCinkoStatus
+          }
+        ]}
+      />
     </div>
   );
 }

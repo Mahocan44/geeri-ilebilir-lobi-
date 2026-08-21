@@ -31,8 +31,9 @@ import {
   OperationType
 } from './firebase';
 import { UserProfile, Room, Message, Invitation, Friendship, PrivateMessage, GameType } from './types';
-import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2 } from 'lucide-react';
+import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
+import { authenticateOrRegisterAccount } from './lib/accountAuth';
 import TombalaGame from './components/TombalaGame';
 import { KatilKimGame } from './components/KatilKimGame';
 import BattleshipGame from './components/BattleshipGame';
@@ -45,6 +46,9 @@ import RoomSettingsModal from './components/RoomSettingsModal';
 import { AccessibilitySettingsModal } from './components/AccessibilitySettingsModal';
 import { ProfileStatsSection } from './components/ProfileStatsSection';
 import VoiceChatBar from './components/VoiceChatBar';
+import { MobileLobbyHub } from './components/MobileLobbyHub';
+import { MobileBottomNav } from './components/MobileBottomNav';
+import { wakeLockController } from './lib/mobileApkUtils';
 import { announce as globalAnnounce, getChatTtsEnabled } from './lib/announcer';
 import { soundEffects } from './lib/soundEffects';
 import { recordUserGameResult, calculateStatsSummary } from './lib/userStats';
@@ -83,6 +87,9 @@ export default function App() {
     } catch (e) {}
     return '';
   });
+  const [guestPassword, setGuestPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
+  const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const announceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -93,7 +100,8 @@ export default function App() {
     globalAnnounce(msg, 'polite');
     announceTimeoutRef.current = setTimeout(() => setAnnouncement(''), 3000);
   };
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const roomChatContainerRef = useRef<HTMLDivElement>(null);
+  const privateChatContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     // Check if user returned from Google Redirect login
@@ -155,7 +163,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(40));
+    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(25));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const roomsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Room));
       setRooms(roomsData);
@@ -182,7 +190,7 @@ export default function App() {
 
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'users'), limit(60));
+    const q = query(collection(db, 'users'), limit(35));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const usersData = snapshot.docs.map(doc => doc.data() as UserProfile);
       setAllUsers(usersData);
@@ -192,6 +200,18 @@ export default function App() {
     });
     return () => unsubscribe();
   }, [user]);
+
+  // Wake lock management for active games
+  useEffect(() => {
+    if (activeRoom) {
+      wakeLockController.requestLock();
+    } else {
+      wakeLockController.releaseLock();
+    }
+    return () => {
+      wakeLockController.releaseLock();
+    };
+  }, [activeRoom]);
 
   // Listen for game completion in active room and automatically record stats
   const recordedGameSessionRef = useRef<string | null>(null);
@@ -265,7 +285,7 @@ export default function App() {
     }
 
     // Check new human players joining
-    const newlyJoined = currentPlayers.filter(id => !prevRoomPlayersRef.current.includes(id));
+    const newlyJoined = currentPlayers.filter(id => !(prevRoomPlayersRef.current || []).includes(id));
     newlyJoined.forEach(playerId => {
       if (playerId !== user?.uid) {
         const found = allUsers.find(u => u.uid === playerId);
@@ -276,7 +296,7 @@ export default function App() {
     });
 
     // Check human players leaving
-    const leftPlayers = prevRoomPlayersRef.current.filter(id => !currentPlayers.includes(id));
+    const leftPlayers = (prevRoomPlayersRef.current || []).filter(id => !currentPlayers.includes(id));
     leftPlayers.forEach(playerId => {
       if (playerId !== user?.uid) {
         const found = allUsers.find(u => u.uid === playerId);
@@ -287,7 +307,7 @@ export default function App() {
     });
 
     // Check bots added
-    const newlyAddedBots = currentBots.filter(id => !prevRoomBotsRef.current.includes(id));
+    const newlyAddedBots = currentBots.filter(id => !(prevRoomBotsRef.current || []).includes(id));
     newlyAddedBots.forEach(botId => {
       const botName = activeRoom.botNames?.[botId] || `Bot ${botId.split('_')[1]}`;
       globalAnnounce(`${botName} masaya eklendi.`, 'polite');
@@ -372,7 +392,9 @@ export default function App() {
       }
 
       prevPrivateMessageIdsRef.current = new Set(msgsData.map(m => m.id));
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (privateChatContainerRef.current) {
+        privateChatContainerRef.current.scrollTop = privateChatContainerRef.current.scrollHeight;
+      }
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'privateMessages');
       console.error('Private messages snapshot error:', error);
@@ -420,11 +442,13 @@ export default function App() {
     initialMessagesLoadedRef.current = false;
     prevMessagesCountRef.current = 0;
 
-    const q = query(collection(db, 'rooms', activeRoom.id, 'messages'), orderBy('timestamp', 'asc'));
+    const q = query(collection(db, 'rooms', activeRoom.id, 'messages'), orderBy('timestamp', 'asc'), limit(50));
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const messagesData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Message));
       setMessages(messagesData);
-      chatEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+      if (roomChatContainerRef.current) {
+        roomChatContainerRef.current.scrollTop = roomChatContainerRef.current.scrollHeight;
+      }
 
       // Chat TTS: Read new incoming messages from other players aloud
       if (initialMessagesLoadedRef.current) {
@@ -462,7 +486,7 @@ export default function App() {
         console.warn('Google redirect hatası:', redirectErr);
         announce('Google güvenlik politikası mobil WebView uygulamasında doğrudan girişi kısıtlamaktadır. Lütfen takma adınızı girip "Hemen Oyuna Gir" butonunu kullanın.');
         const inputEl = document.getElementById('guest-name-input');
-        inputEl?.focus();
+        inputEl?.focus({ preventScroll: true });
       }
     } finally {
       setIsLoggingIn(false);
@@ -471,59 +495,87 @@ export default function App() {
 
   const handleGuestLogin = async (e: React.FormEvent) => {
     e.preventDefault();
-    const chosenName = guestName.trim() || 'Oyuncu';
+    setAuthErrorMessage(null);
+    const chosenName = guestName.trim();
+    const chosenPassword = guestPassword.trim();
+
+    if (!chosenName) {
+      const msg = 'Lütfen kullanıcı / oyuncu adınızı girin.';
+      setAuthErrorMessage(msg);
+      announce(msg);
+      soundEffects.playBuzzer();
+      document.getElementById('guest-name-input')?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (!chosenPassword) {
+      const msg = 'Lütfen profiliniz için şifrenizi girin.';
+      setAuthErrorMessage(msg);
+      announce(msg);
+      soundEffects.playBuzzer();
+      document.getElementById('guest-password-input')?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (chosenPassword.length < 3) {
+      const msg = 'Şifreniz en az 3 karakter uzunluğunda olmalıdır.';
+      setAuthErrorMessage(msg);
+      announce(msg);
+      soundEffects.playBuzzer();
+      document.getElementById('guest-password-input')?.focus({ preventScroll: true });
+      return;
+    }
+
     setIsLoggingIn(true);
-    announce(`${chosenName} olarak giriş yapılıyor...`);
+    announce(`${chosenName} hesabı doğrulanıyor, lütfen bekleyin...`);
     
-    // Save last username
+    // Save last entered username
     try {
       localStorage.setItem('bulu_last_username', chosenName);
     } catch (e) {}
 
-    // Create robust guest user profile
-    const fallbackUid = `guest_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-    const guestUserObj = {
-      uid: fallbackUid,
-      displayName: chosenName,
-      photoURL: '',
-      email: '',
-      isAnonymous: true
-    };
-
     try {
-      // Try anonymous signIn if allowed by auth backend
-      const userCredential = await signInAnonymously(auth);
-      if (userCredential?.user) {
-        guestUserObj.uid = userCredential.user.uid;
-        try {
-          await updateProfile(userCredential.user, { displayName: chosenName });
-        } catch (pErr) {
-          console.warn('Profile update warning:', pErr);
-        }
+      const authResult = await authenticateOrRegisterAccount(chosenName, chosenPassword);
+
+      if (!authResult.success || !authResult.user) {
+        const errorText = authResult.error || 'Giriş yapılamadı. Lütfen şifrenizi kontrol edip tekrar deneyin.';
+        setAuthErrorMessage(errorText);
+        announce(errorText);
+        soundEffects.playBuzzer();
+        setIsLoggingIn(false);
+        return;
       }
-    } catch (authError) {
-      console.warn('Firebase anonymous auth warning (using direct guest session):', authError);
+
+      const verifiedUser = authResult.user;
+      const userSession = {
+        uid: verifiedUser.uid,
+        displayName: verifiedUser.displayName || chosenName,
+        photoURL: verifiedUser.photoURL || '',
+        email: verifiedUser.email || ''
+      };
+
+      // Save user session locally for APK & persistent login
+      localStorage.setItem('bulu_guest_user', JSON.stringify(userSession));
+      setUser(userSession as any);
+      setGuestPassword('');
+      setAuthErrorMessage(null);
+
+      if (authResult.isNewAccount) {
+        soundEffects.playLevelUp();
+        announce(`Tebrikler ${chosenName}! Yeni profiliniz başarıyla oluşturuldu ve şifrenizle koruma altına alındı.`);
+      } else {
+        soundEffects.playCardFlip();
+        announce(`Tekrar hoş geldiniz, ${chosenName}! Profiliniz, arkadaşlarınız ve istatistikleriniz başarıyla yüklendi.`);
+      }
+    } catch (authError: any) {
+      console.error('Login error:', authError);
+      const errMsg = 'Bağlantı hatası oluştu. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.';
+      setAuthErrorMessage(errMsg);
+      announce(errMsg);
+      soundEffects.playBuzzer();
+    } finally {
+      setIsLoggingIn(false);
     }
-
-    try {
-      localStorage.setItem('bulu_guest_user', JSON.stringify(guestUserObj));
-      setUser(guestUserObj as any);
-
-      // Save or update in firestore database
-      const userDoc = doc(db, 'users', guestUserObj.uid);
-      await setDoc(userDoc, {
-        uid: guestUserObj.uid,
-        displayName: chosenName,
-        photoURL: '',
-        email: '',
-        lastSeen: serverTimestamp()
-      }, { merge: true });
-    } catch (dbErr) {
-      console.warn('User firestore sync notice:', dbErr);
-    }
-
-    announce(`Hoş geldiniz, ${chosenName}!`);
-    setIsLoggingIn(false);
   };
 
   const handleLogout = async () => {
@@ -599,7 +651,7 @@ export default function App() {
       }
     }
     
-    if (user && !room.players.includes(user.uid)) {
+    if (user && !(room.players || []).includes(user.uid)) {
       try {
         await updateDoc(doc(db, 'rooms', room.id), {
           players: arrayUnion(user.uid)
@@ -786,10 +838,12 @@ export default function App() {
     (m.fromId === activeFriend?.uid && m.toId === user?.uid)
   );
 
-  const filteredRooms = rooms.filter(room => 
-    room.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    room.gameType.toLowerCase().includes(searchTerm.toLowerCase())
-  );
+  const filteredRooms = rooms.filter(room => {
+    const rName = (room?.name || '').toLowerCase();
+    const rType = (room?.gameType || '').toLowerCase();
+    const term = (searchTerm || '').toLowerCase();
+    return rName.includes(term) || rType.includes(term);
+  });
 
   if (!user) {
     return (
@@ -808,30 +862,112 @@ export default function App() {
           </div>
 
           <form onSubmit={handleGuestLogin} className="space-y-4 pt-2 text-left">
+            {/* Error Alert Box */}
+            <AnimatePresence>
+              {authErrorMessage && (
+                <motion.div
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  role="alert"
+                  aria-live="assertive"
+                  className="p-3.5 bg-rose-950/80 border-2 border-rose-500/80 rounded-2xl flex items-start gap-3 shadow-lg"
+                >
+                  <AlertCircle className="text-rose-400 shrink-0 mt-0.5" size={20} aria-hidden="true" />
+                  <div className="text-xs sm:text-sm text-rose-200 font-medium leading-snug">
+                    {authErrorMessage}
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
+
+            {/* Username Input */}
             <div>
-              <label htmlFor="guest-name-input" className="block text-xs font-semibold uppercase tracking-wider text-neutral-400 mb-1.5">
-                Kullanıcı / Oyuncu Adınız
+              <label htmlFor="guest-name-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1.5 flex items-center gap-1.5">
+                <UserIcon size={14} className="text-emerald-400" aria-hidden="true" />
+                <span>Kullanıcı / Oyuncu Adınız</span>
               </label>
               <input
                 id="guest-name-input"
                 type="text"
                 value={guestName}
-                onChange={(e) => setGuestName(e.target.value)}
+                onChange={(e) => {
+                  setGuestName(e.target.value);
+                  if (authErrorMessage) setAuthErrorMessage(null);
+                }}
                 placeholder="Örn: Mahmut, Can, Kaptan..."
                 maxLength={24}
-                className="w-full px-4 py-3.5 bg-neutral-800 border border-white/10 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-base"
-                aria-label="Oyundaki takma adınızı girin"
+                autoComplete="username"
+                className="w-full px-4 py-3.5 bg-neutral-800/90 border border-white/15 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-base"
+                aria-label="Kullanıcı veya oyuncu adınızı girin"
+                aria-required="true"
               />
+            </div>
+
+            {/* Password Input */}
+            <div>
+              <label htmlFor="guest-password-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1.5 flex items-center justify-between">
+                <span className="flex items-center gap-1.5">
+                  <Lock size={14} className="text-emerald-400" aria-hidden="true" />
+                  <span>Şifreniz (Profil Doğrulama)</span>
+                </span>
+                <span className="text-[11px] text-neutral-400 font-normal normal-case">En az 3 karakter</span>
+              </label>
+              <div className="relative">
+                <input
+                  id="guest-password-input"
+                  type={showPassword ? 'text' : 'password'}
+                  value={guestPassword}
+                  onChange={(e) => {
+                    setGuestPassword(e.target.value);
+                    if (authErrorMessage) setAuthErrorMessage(null);
+                  }}
+                  placeholder="Profil şifrenizi girin..."
+                  autoComplete="current-password"
+                  className="w-full pl-4 pr-12 py-3.5 bg-neutral-800/90 border border-white/15 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-base"
+                  aria-label="Profil şifrenizi girin"
+                  aria-required="true"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword(!showPassword)}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  aria-label={showPassword ? "Şifreyi gizle" : "Şifreyi göster"}
+                  title={showPassword ? "Şifreyi gizle" : "Şifreyi göster"}
+                >
+                  {showPassword ? <EyeOff size={18} aria-hidden="true" /> : <Eye size={18} aria-hidden="true" />}
+                </button>
+              </div>
+            </div>
+
+            {/* Information Notice */}
+            <div className="p-3 bg-neutral-800/60 border border-white/10 rounded-2xl text-xs text-neutral-300 space-y-1">
+              <div className="flex items-center gap-1.5 font-bold text-emerald-400">
+                <ShieldCheck size={14} aria-hidden="true" />
+                <span>Kalıcı Profil & İstatistik Koruması</span>
+              </div>
+              <p className="text-[11px] text-neutral-400 leading-relaxed">
+                Her seferinde aynı kullanıcı adı ve şifrenizi girerek mevcut profilinize, arkadaş listenize ve oyun istatistiklerinize ulaşırsınız. Yeni bir isim girerseniz profiliniz otomatik kaydedilir.
+              </p>
             </div>
 
             <button
               type="submit"
               disabled={isLoggingIn}
-              className="w-full py-4 px-6 bg-emerald-500 text-black rounded-2xl font-black text-lg flex items-center justify-center gap-3 hover:bg-emerald-400 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50"
-              aria-label="İsim ile hemen oyna"
+              className="w-full py-4 px-6 bg-emerald-500 text-black rounded-2xl font-black text-lg flex items-center justify-center gap-3 hover:bg-emerald-400 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50 shadow-lg shadow-emerald-950/40"
+              aria-label={isLoggingIn ? "Doğrulanıyor, lütfen bekleyin" : "Giriş yap ve oyuna başla"}
             >
-              <Gamepad2 size={22} />
-              {guestName.trim() ? `${guestName.trim()} Olarak Başla` : 'Hemen Oyuna Gir'}
+              {isLoggingIn ? (
+                <>
+                  <div className="w-5 h-5 border-2 border-black border-t-transparent rounded-full animate-spin" aria-hidden="true" />
+                  <span>Doğrulanıyor...</span>
+                </>
+              ) : (
+                <>
+                  <Gamepad2 size={22} aria-hidden="true" />
+                  <span>{guestName.trim() ? `${guestName.trim()} Olarak Giriş Yap` : 'Giriş Yap / Oyuna Başla'}</span>
+                </>
+              )}
             </button>
           </form>
 
@@ -950,11 +1086,34 @@ export default function App() {
         </div>
       </header>
 
-      <main className="flex-1 max-w-7xl w-full mx-auto p-4 flex flex-col">
+      <main className="flex-1 max-w-7xl w-full mx-auto p-4 pb-24 md:pb-6 flex flex-col">
         {currentView === 'lobby' && (
-          <div className="space-y-6 flex-1 flex flex-col">
-            {/* Unread Private Messages Section in Lobby */}
-            {totalUnreadCount > 0 && (
+          <div className="flex-1 flex flex-col">
+            {/* Mobile / APK Dedicated Hub on Mobile screens when not in a game */}
+            {!activeRoom && (
+              <div className="block md:hidden">
+                <MobileLobbyHub
+                  user={user}
+                  rooms={rooms}
+                  allUsers={allUsers}
+                  onOpenCreateRoomModal={(gameType) => {
+                    if (gameType) setNewRoomGameType(gameType);
+                    setIsCreatingRoom(true);
+                  }}
+                  onJoinRoom={joinRoom}
+                  onOpenSettings={() => setIsAccessibilityModalOpen(true)}
+                  onSelectView={setCurrentView}
+                  currentView={currentView}
+                  unreadPmsCount={totalUnreadCount}
+                  pendingFriendRequestsCount={invitations.length}
+                />
+              </div>
+            )}
+
+            {/* Desktop Lobby or Active Room on any device */}
+            <div className={`space-y-6 flex-1 flex flex-col ${!activeRoom ? 'hidden md:flex' : 'flex'}`}>
+              {/* Unread Private Messages Section in Lobby */}
+              {!activeRoom && totalUnreadCount > 0 && (
               <section 
                 className="p-4 bg-rose-950/40 border-2 border-rose-500/40 rounded-3xl space-y-3 shadow-xl" 
                 aria-labelledby="unread-pms-heading"
@@ -1093,7 +1252,7 @@ export default function App() {
                         }`}
                         aria-label={`${room.name} odası, durum: ${
                           room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'
-                        }, kurucu ${room.creatorName}, ${room.players.length} oyuncu var. Katılmak için tıkla.`}
+                        }, kurucu ${room.creatorName || 'Bilinmiyor'}, ${(room.players || []).length} oyuncu var. Katılmak için tıkla.`}
                       >
                         <div className="flex justify-between items-start mb-2">
                           <h3 className="font-bold text-lg group-hover:text-emerald-400 transition-colors">{room.name}</h3>
@@ -1116,7 +1275,7 @@ export default function App() {
                         <div className="flex items-center gap-4 text-sm text-neutral-400">
                           <div className="flex items-center gap-1.5">
                             <Users size={14} />
-                            <span>{room.players.length} / 10</span>
+                            <span>{(room.players || []).length} / {room.maxPlayers || 10}</span>
                           </div>
                         </div>
                       </button>
@@ -1261,7 +1420,7 @@ export default function App() {
                     </div>
                   )}
 
-                  <div className={`flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar ${activeRoom.gameType === 'Tombala' || activeRoom.gameType === 'Katil Kim' || activeRoom.gameType === 'Sesli Pist' || activeRoom.gameType === 'Bilgi Yarisi' || activeRoom.gameType === '21 (Blackjack)' || activeRoom.gameType === 'Krallik Savaslari' || activeRoom.gameType === 'Bereketli Ciftlik' ? 'max-h-48' : ''}`}>
+                  <div ref={roomChatContainerRef} className={`flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar ${activeRoom.gameType === 'Tombala' || activeRoom.gameType === 'Katil Kim' || activeRoom.gameType === 'Sesli Pist' || activeRoom.gameType === 'Bilgi Yarisi' || activeRoom.gameType === '21 (Blackjack)' || activeRoom.gameType === 'Krallik Savaslari' || activeRoom.gameType === 'Bereketli Ciftlik' ? 'max-h-48' : ''}`}>
                     {messages.map((msg, idx) => (
                       <div 
                         key={msg.id || idx} 
@@ -1277,7 +1436,6 @@ export default function App() {
                         </div>
                       </div>
                     ))}
-                    <div ref={chatEndRef} />
                   </div>
 
                   <form onSubmit={sendMessage} className="p-4 bg-neutral-800/50 border-t border-white/10 flex gap-2">
@@ -1310,6 +1468,7 @@ export default function App() {
             </section>
           </div>
         </div>
+      </div>
       )}
 
         {currentView === 'friends' && (
@@ -1473,7 +1632,7 @@ export default function App() {
                     </div>
                   </div>
 
-                  <div className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
+                  <div ref={privateChatContainerRef} className="flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar">
                     {currentFriendPrivateMessages.length === 0 ? (
                       <div className="text-center py-12 text-neutral-500 text-sm italic">
                         Henüz mesaj yok. İlk mesajı siz gönderin!
@@ -1497,7 +1656,6 @@ export default function App() {
                         </div>
                       ))
                     )}
-                    <div ref={chatEndRef} />
                   </div>
 
                   <form onSubmit={sendPrivateMessage} className="p-4 bg-neutral-800/50 border-t border-white/10 flex gap-2">
@@ -1798,6 +1956,18 @@ export default function App() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* Mobile Bottom Navigation Dock */}
+      {user && !activeRoom && (
+        <MobileBottomNav
+          currentView={currentView}
+          onSelectView={setCurrentView}
+          unreadPmsCount={totalUnreadCount}
+          pendingInvitesCount={invitations.length}
+          onOpenSettings={() => setIsAccessibilityModalOpen(true)}
+          onCreateRoom={() => setIsCreatingRoom(true)}
+        />
+      )}
 
       <style>{`
         .custom-scrollbar::-webkit-scrollbar {

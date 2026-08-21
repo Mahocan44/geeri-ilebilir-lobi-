@@ -493,6 +493,31 @@ class SoundEngine {
       }, i * 50);
     });
   }
+
+  // Error / Warning Buzzer for validation and wrong password
+  public playBuzzer() {
+    this.playTone(180, 'sawtooth', 0.18, 0.5);
+    setTimeout(() => {
+      this.playTone(140, 'sawtooth', 0.25, 0.5);
+    }, 120);
+  }
+
+  // Success chime
+  public playSuccess() {
+    this.playTone(523.25, 'sine', 0.12, 0.4);
+    setTimeout(() => this.playTone(659.25, 'sine', 0.12, 0.4), 80);
+    setTimeout(() => this.playTone(783.99, 'sine', 0.25, 0.45), 160);
+  }
+
+  // Level up / New Account registered celebration fanfare
+  public playLevelUp() {
+    const notes = [440, 554.37, 659.25, 880, 1108.73];
+    notes.forEach((freq, i) => {
+      setTimeout(() => {
+        this.playTone(freq, 'triangle', 0.2, 0.4);
+      }, i * 80);
+    });
+  }
 }
 
 export const soundEffects = new SoundEngine();

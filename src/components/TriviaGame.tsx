@@ -5,6 +5,8 @@ import { getRandomQuestions, getCategoryBadgeColor } from '../data/triviaQuestio
 import { soundEffects } from '../lib/soundEffects';
 import { announce, speak } from '../lib/announcer';
 import { recordUserGameResult } from '../lib/userStats';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 import { 
   HelpCircle, 
   Trophy, 
@@ -259,9 +261,9 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
     if (stage === 'question_active' && currentQ) {
       soundEffects.playMarkNumber();
       
-      // Auto-focus question heading for NVDA / screen readers
+      // Auto-focus question heading for NVDA / screen readers without shifting viewport
       setTimeout(() => {
-        questionHeadingRef.current?.focus();
+        questionHeadingRef.current?.focus({ preventScroll: true });
       }, 100);
 
       const optA = currentQ.options?.[0] ?? '';
@@ -719,6 +721,72 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
           </div>
         )}
       </div>
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Bilgi Yarışı"
+        isMyTurn={stage === 'question_active' && !myAnswer}
+        turnNotice={
+          stage === 'question_active'
+            ? `Soru ${currentQIndex + 1}/${triviaState?.totalQuestions || 10} (${remainingTime}s)`
+            : stage === 'question_review'
+            ? 'Cevap Kontrol Ediliyor'
+            : stage === 'game_finished'
+            ? 'Yarışma Bitti'
+            : 'Yarışma Başlatılmayı Bekliyor'
+        }
+        customStatus={<span>Skorunuz: {triviaState?.scores?.[user.uid] || 0} Puan</span>}
+        onReadState={() => {
+          if (currentQ && stage === 'question_active') {
+            const optA = currentQ.options?.[0] ?? '';
+            const optB = currentQ.options?.[1] ?? '';
+            const optC = currentQ.options?.[2] ?? '';
+            const optD = currentQ.options?.[3] ?? '';
+            announce(`Soru: ${currentQ.questionText}. Şıklar: A: ${optA}, B: ${optB}, C: ${optC}, D: ${optD}. Kalan süre: ${remainingTime} saniye.`, 'assertive');
+          } else {
+            announce(`Mevcut skorunuz: ${triviaState?.scores?.[user.uid] || 0} puan.`, 'assertive');
+          }
+        }}
+        primaryAction={
+          stage === 'waiting'
+            ? isHost
+              ? {
+                  label: 'Yarışmayı Başlat',
+                  onClick: startGame,
+                  variant: 'success'
+                }
+              : undefined
+            : stage === 'game_finished' && isHost
+            ? {
+                label: 'Yeniden Başlat',
+                onClick: startGame,
+                variant: 'success'
+              }
+            : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'read-q',
+            label: 'Soruyu Oku',
+            onClick: () => {
+              if (currentQ) {
+                announce(`Soru: ${currentQ.questionText}`, 'assertive');
+              }
+            }
+          },
+          {
+            id: 'read-scores',
+            label: 'Skorlar',
+            onClick: () => {
+              const scoresText = Object.entries(triviaState?.scores || {})
+                .sort(([, a], [, b]) => Number(b) - Number(a))
+                .map(([pId, score], i) => `${i + 1}. ${getPlayerName(pId)}: ${score} puan`)
+                .join(', ');
+              announce(`Canlı Skorlar: ${scoresText || 'Henüz puan yok.'}`, 'assertive');
+            }
+          }
+        ]}
+      />
     </div>
   );
 };

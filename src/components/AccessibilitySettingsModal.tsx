@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { X, Volume2, VolumeX, Gauge, Sliders, MessageSquare, Sparkles, RefreshCw, Check, Plus, Minus } from 'lucide-react';
+import { X, Volume2, VolumeX, Gauge, Sliders, MessageSquare, Sparkles, RefreshCw, Check, Plus, Minus, Smartphone, Vibrate } from 'lucide-react';
 import {
   getTtsEnabled,
   setTtsEnabled,
@@ -18,6 +18,7 @@ import {
   speak,
   announce,
 } from '../lib/announcer';
+import { triggerHaptic } from '../lib/mobileApkUtils';
 
 interface AccessibilitySettingsModalProps {
   isOpen: boolean;
@@ -33,6 +34,8 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
   const [selectedVoice, setLocalSelectedVoice] = useState(getSelectedVoiceURI());
   const [voices, setVoices] = useState<SpeechSynthesisVoice[]>([]);
   const [savedFeedback, setSavedFeedback] = useState(false);
+  const [hapticFeedbackEnabled, setHapticFeedbackEnabled] = useState(() => localStorage.getItem('bulu_haptic_enabled') !== 'false');
+  const [forceMobileMode, setForceMobileMode] = useState<string>(() => localStorage.getItem('bulu_force_mobile_layout') || 'auto');
 
   const headingRef = useRef<HTMLHeadingElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
@@ -46,6 +49,8 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
     setLocalPitch(getSpeechPitch());
     setLocalChatEnabled(getChatTtsEnabled());
     setLocalSelectedVoice(getSelectedVoiceURI());
+    setHapticFeedbackEnabled(localStorage.getItem('bulu_haptic_enabled') !== 'false');
+    setForceMobileMode(localStorage.getItem('bulu_force_mobile_layout') || 'auto');
 
     // Load voices
     const updateVoices = () => {
@@ -58,7 +63,7 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
       window.speechSynthesis.onvoiceschanged = updateVoices;
     }
 
-    headingRef.current?.focus();
+    headingRef.current?.focus({ preventScroll: true });
     document.body.style.overflow = 'hidden';
 
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -79,6 +84,7 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
   const handleTtsToggle = (enabled: boolean) => {
     setLocalTtsEnabled(enabled);
     setTtsEnabled(enabled);
+    triggerHaptic('medium');
     announce(enabled ? 'Sesli anlatım ve ekran okuyucu açıldı.' : 'Sesli anlatım kapatıldı.', 'assertive');
   };
 
@@ -86,6 +92,7 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
     const rounded = Math.min(4.0, Math.max(0.5, Math.round(newRate * 10) / 10));
     setLocalRate(rounded);
     setSpeechRate(rounded);
+    triggerHaptic('light');
     if (announceChange) {
       announce(`Konuşma hızı ${rounded} katına ayarlandı ve kaydedildi.`, 'polite');
     }
@@ -106,7 +113,31 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
   const handleChatToggle = (enabled: boolean) => {
     setLocalChatEnabled(enabled);
     setChatTtsEnabled(enabled);
+    triggerHaptic('medium');
     announce(enabled ? 'Sohbet mesajlarının seslendirilmesi açıldı.' : 'Sohbet mesajlarının seslendirilmesi kapatıldı.', 'polite');
+  };
+
+  const handleHapticToggle = (enabled: boolean) => {
+    setHapticFeedbackEnabled(enabled);
+    localStorage.setItem('bulu_haptic_enabled', enabled ? 'true' : 'false');
+    if (enabled) {
+      triggerHaptic('turn');
+      announce('Titreşimli geri bildirim açıldı.', 'polite');
+    } else {
+      announce('Titreşimli geri bildirim kapatıldı.', 'polite');
+    }
+  };
+
+  const handleMobileModeChange = (mode: string) => {
+    setForceMobileMode(mode);
+    localStorage.setItem('bulu_force_mobile_layout', mode);
+    triggerHaptic('medium');
+    const msg = mode === 'true' 
+      ? 'Mobil / APK ergonomik arayüz modu aktif edildi.' 
+      : mode === 'false' 
+      ? 'Klasik masaüstü görünümü aktif edildi.' 
+      : 'Otomatik cihaz algılama moduna geçildi.';
+    announce(msg, 'assertive');
   };
 
   const handleVoiceChange = (uri: string) => {
@@ -117,6 +148,7 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
   };
 
   const handleTestSpeech = () => {
+    triggerHaptic('success');
     speak('Merhaba! BULU sesli oyun odasına hoş geldiniz. Ses hızınız ve ses seviyeniz bu şekilde duyulacaktır.');
     setSavedFeedback(true);
     setTimeout(() => setSavedFeedback(false), 2000);
@@ -128,8 +160,10 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
     handleVolumeChange(1.0);
     handlePitchChange(1.0);
     handleChatToggle(true);
+    handleHapticToggle(true);
+    handleMobileModeChange('auto');
     handleVoiceChange('');
-    announce('Ses ve erişilebilirlik ayarları varsayılana (2x hız) döndürüldü ve kaydedildi.', 'assertive');
+    announce('Tüm ayarlar varsayılana döndürüldü.', 'assertive');
   };
 
   // Deduplicate and separate voices
@@ -153,27 +187,28 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.95, opacity: 0 }}
         onClick={(e) => e.stopPropagation()}
-        className="bg-neutral-900 border border-white/10 p-6 rounded-3xl max-w-lg w-full shadow-2xl flex flex-col max-h-[90vh] overflow-y-auto custom-scrollbar"
+        className="bg-neutral-900 border border-white/10 rounded-3xl p-6 sm:p-8 max-w-xl w-full shadow-2xl space-y-6 max-h-[90vh] overflow-y-auto custom-scrollbar"
       >
         {/* Header */}
-        <div className="flex justify-between items-center pb-4 border-b border-white/10 mb-5">
+        <div className="flex items-center justify-between border-b border-white/10 pb-4">
           <div className="flex items-center gap-3">
-            <div className="p-2.5 bg-emerald-500/20 text-emerald-400 rounded-2xl border border-emerald-500/30">
-              <Sliders size={22} aria-hidden="true" />
+            <div className="p-2.5 bg-emerald-500/20 text-emerald-400 rounded-2xl">
+              <Volume2 size={24} aria-hidden="true" />
             </div>
             <div>
               <h2
+                id="accessibility-settings-heading"
                 ref={headingRef}
                 tabIndex={-1}
-                id="accessibility-settings-heading"
-                className="text-xl font-bold text-white focus:outline-none"
+                className="text-xl font-black text-white outline-none"
               >
-                Ses & Erişilebilirlik Ayarları
+                Ses & Mobil APK Ayarları
               </h2>
-              <p className="text-xs text-neutral-400">Ekran okuyucu, ses tonu ve hız tercihleri</p>
+              <p className="text-xs text-neutral-400">Ekran okuyucu, ses hızları, haptik ve mobil arayüz</p>
             </div>
           </div>
           <button
+            type="button"
             onClick={onClose}
             className="p-2 text-neutral-400 hover:text-white rounded-full hover:bg-white/10 focus:ring-2 focus:ring-emerald-500 outline-none"
             aria-label="Ayarları Kapat"
@@ -182,25 +217,106 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
           </button>
         </div>
 
-        <div className="space-y-6">
-          {/* Main TTS Switch */}
+        {/* Content Controls */}
+        <div className="space-y-5">
+          {/* Main TTS Toggle */}
           <div className="p-4 bg-neutral-950/80 rounded-2xl border border-white/5 flex items-center justify-between">
             <div className="space-y-1">
-              <span className="font-bold text-sm text-white block">Sesli Anlatım & Ekran Okuyucu</span>
+              <span className="font-bold text-sm text-white flex items-center gap-2">
+                <Volume2 size={16} className="text-emerald-400" />
+                Sesli Anlatım & Ekran Okuyucu
+              </span>
               <span className="text-xs text-neutral-400 block">
-                Oyun içi olayları, çekilen sayıları ve hamleleri seslendirir.
+                Oyun hamleleri, sıralar ve kart durumları Türkçe seslendirilir.
               </span>
             </div>
             <button
+              type="button"
               onClick={() => handleTtsToggle(!ttsEnabled)}
-              className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-400 ${
-                ttsEnabled ? 'bg-emerald-500 text-neutral-950 shadow-md shadow-emerald-500/20' : 'bg-neutral-800 text-neutral-400 hover:text-white'
+              className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 transition-colors focus:ring-2 focus:ring-emerald-400 ${
+                ttsEnabled ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-900/40' : 'bg-neutral-800 text-neutral-400'
               }`}
               aria-pressed={ttsEnabled}
               aria-label={`Sesli Anlatım: ${ttsEnabled ? 'Açık' : 'Kapalı'}`}
             >
               {ttsEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
               <span>{ttsEnabled ? 'AÇIK' : 'KAPALI'}</span>
+            </button>
+          </div>
+
+          {/* Mobile / APK Mode Selector */}
+          <div className="space-y-2 p-4 bg-neutral-950/80 rounded-2xl border border-white/5">
+            <div className="flex items-center justify-between text-sm">
+              <span className="font-bold text-neutral-200 flex items-center gap-2">
+                <Smartphone size={16} className="text-emerald-400" />
+                <span>Mobil / APK Arayüz Modu</span>
+              </span>
+              <span className="text-xs text-emerald-400 font-bold">
+                {forceMobileMode === 'auto' ? 'Otomatik' : forceMobileMode === 'true' ? 'Mobil APK' : 'Masaüstü'}
+              </span>
+            </div>
+            <p className="text-xs text-neutral-400 leading-relaxed">
+              Mobil APK arayüzü; ekranın altında sabit kumanda çubuğu, büyük butonlar ve tek elle kolay oynanabilirlik sağlar.
+            </p>
+            <div className="grid grid-cols-3 gap-2 pt-1">
+              <button
+                type="button"
+                onClick={() => handleMobileModeChange('auto')}
+                className={`py-2 px-2 text-xs rounded-xl font-bold border transition-all ${
+                  forceMobileMode === 'auto'
+                    ? 'bg-emerald-500 text-black border-emerald-400 font-black'
+                    : 'bg-neutral-900 text-neutral-300 border-white/5 hover:bg-neutral-800'
+                }`}
+              >
+                Otomatik
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMobileModeChange('true')}
+                className={`py-2 px-2 text-xs rounded-xl font-bold border transition-all ${
+                  forceMobileMode === 'true'
+                    ? 'bg-emerald-500 text-black border-emerald-400 font-black'
+                    : 'bg-neutral-900 text-neutral-300 border-white/5 hover:bg-neutral-800'
+                }`}
+              >
+                Mobil APK
+              </button>
+              <button
+                type="button"
+                onClick={() => handleMobileModeChange('false')}
+                className={`py-2 px-2 text-xs rounded-xl font-bold border transition-all ${
+                  forceMobileMode === 'false'
+                    ? 'bg-emerald-500 text-black border-emerald-400 font-black'
+                    : 'bg-neutral-900 text-neutral-300 border-white/5 hover:bg-neutral-800'
+                }`}
+              >
+                Masaüstü
+              </button>
+            </div>
+          </div>
+
+          {/* Haptic & Vibration Feedback Toggle */}
+          <div className="p-4 bg-neutral-950/80 rounded-2xl border border-white/5 flex items-center justify-between">
+            <div className="space-y-1">
+              <span className="font-bold text-sm text-white flex items-center gap-2">
+                <Vibrate size={16} className="text-emerald-400" />
+                Titreşimli Geri Bildirim (Haptik)
+              </span>
+              <span className="text-xs text-neutral-400 block">
+                Sıranız geldiğinde, zar attığınızda ve kazandığınızda telefonunuz titreşir.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleHapticToggle(!hapticFeedbackEnabled)}
+              className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 transition-colors focus:ring-2 focus:ring-emerald-400 ${
+                hapticFeedbackEnabled ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-900/40' : 'bg-neutral-800 text-neutral-400'
+              }`}
+              aria-pressed={hapticFeedbackEnabled}
+              aria-label={`Titreşimli Geri Bildirim: ${hapticFeedbackEnabled ? 'Açık' : 'Kapalı'}`}
+            >
+              <Vibrate size={16} />
+              <span>{hapticFeedbackEnabled ? 'AÇIK' : 'KAPALI'}</span>
             </button>
           </div>
 
@@ -226,22 +342,6 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
               className="w-full accent-emerald-500 h-2 bg-neutral-800 rounded-lg cursor-pointer"
               aria-label={`Ses seviyesi yüzde ${Math.round(volume * 100)}`}
             />
-            <div className="flex justify-between gap-2 pt-1">
-              {[0.25, 0.5, 0.75, 1.0].map((v) => (
-                <button
-                  key={v}
-                  onClick={() => handleVolumeChange(v)}
-                  className={`flex-1 py-1 text-xs rounded-lg font-bold border transition-colors ${
-                    Math.abs(volume - v) < 0.05
-                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40'
-                      : 'bg-neutral-900 text-neutral-400 border-white/5 hover:bg-neutral-800'
-                  }`}
-                  aria-label={`Ses seviyesini yüzde ${Math.round(v * 100)} yap`}
-                >
-                  %{Math.round(v * 100)}
-                </button>
-              ))}
-            </div>
           </div>
 
           {/* Speech Rate Control */}
@@ -298,45 +398,42 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
             {/* Quick Presets */}
             <div className="grid grid-cols-3 sm:grid-cols-6 gap-1.5 pt-1">
               {[
-                { label: '0.8x Yavaş', val: 0.8 },
-                { label: '1.0x Normal', val: 1.0 },
-                { label: '1.5x Akıcı', val: 1.5 },
-                { label: '2.0x Varsayılan', val: 2.0 },
-                { label: '2.5x Hızlı', val: 2.5 },
-                { label: '3.0x Çok Hızlı', val: 3.0 },
-              ].map((item) => (
+                { label: 'Normal (1.0x)', val: 1.0 },
+                { label: 'Akıcı (1.5x)', val: 1.5 },
+                { label: 'Standart (2.0x)', val: 2.0 },
+                { label: 'Hızlı (2.5x)', val: 2.5 },
+                { label: 'Çok Hızlı (3.0x)', val: 3.0 },
+                { label: 'Maks (4.0x)', val: 4.0 },
+              ].map(preset => (
                 <button
-                  key={item.val}
+                  key={preset.val}
                   type="button"
-                  onClick={() => handleRateChange(item.val, true)}
-                  className={`py-1.5 px-1 text-[11px] rounded-lg font-bold border transition-colors ${
-                    Math.abs(rate - item.val) < 0.05
-                      ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/50 shadow-sm shadow-emerald-500/10'
+                  onClick={() => handleRateChange(preset.val, true)}
+                  className={`py-1.5 px-2 text-xs rounded-xl font-bold border transition-colors ${
+                    Math.abs(rate - preset.val) < 0.05
+                      ? 'bg-emerald-500 text-black border-emerald-400 font-extrabold shadow-sm'
                       : 'bg-neutral-900 text-neutral-400 border-white/5 hover:bg-neutral-800 hover:text-white'
                   }`}
-                  aria-label={`Hızı ${item.label} (${item.val}x) yap`}
+                  aria-label={`Konuşma hızını ${preset.val} yap`}
                 >
-                  {item.label}
+                  {preset.val.toFixed(1)}x
                 </button>
               ))}
             </div>
-            <p className="text-[11px] text-neutral-400 pt-0.5">
-              💡 Hız ayarı otomatik olarak kaydedilir ve sonraki oyunlarda kalıcı olarak korunur.
-            </p>
           </div>
 
           {/* Voice Selector */}
           {voices.length > 0 && (
             <div className="space-y-2 p-4 bg-neutral-950/60 rounded-2xl border border-white/5">
               <label htmlFor="voice-select" className="font-bold text-sm text-neutral-200 block">
-                Ses Seçimi (Cihaz Sesleri)
+                Ses Seçimi (TTS Motoru)
               </label>
               <select
                 id="voice-select"
                 value={selectedVoice}
                 onChange={(e) => handleVoiceChange(e.target.value)}
-                className="w-full bg-neutral-900 border border-white/10 rounded-xl px-3 py-2.5 text-sm text-white focus:ring-2 focus:ring-emerald-500 outline-none"
-                aria-label="Okuyucu sesini seçin"
+                className="w-full bg-neutral-900 border border-white/10 rounded-xl px-3 py-2.5 text-white text-xs focus:ring-2 focus:ring-emerald-500 outline-none"
+                aria-label="Ekran okuyucu sesini seçin"
               >
                 <option value="">Otomatik / Varsayılan Türkçe Ses</option>
                 {turkishVoices.length > 0 && (
@@ -373,6 +470,7 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
               </span>
             </div>
             <button
+              type="button"
               onClick={() => handleChatToggle(!chatEnabled)}
               className={`px-3 py-1.5 rounded-xl font-bold text-xs transition-colors focus:ring-2 focus:ring-emerald-400 ${
                 chatEnabled ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-neutral-800 text-neutral-400'
@@ -382,20 +480,6 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
             >
               {chatEnabled ? 'AÇIK' : 'KAPALI'}
             </button>
-          </div>
-
-          {/* Voice Chat Information Card */}
-          <div className="p-4 bg-indigo-950/40 rounded-2xl border border-indigo-500/30 space-y-2">
-            <span className="font-bold text-sm text-indigo-300 flex items-center gap-2">
-              <Sparkles size={16} className="text-indigo-400" />
-              Canlı Sesli Sohbet & Klavye Kısayolları
-            </span>
-            <ul className="text-xs text-slate-300 space-y-1">
-              <li><strong className="text-indigo-200">M Tuşu:</strong> Mikrofonu Hızlı Aç / Kapat (Mute/Unmute)</li>
-              <li><strong className="text-indigo-200">D Tuşu:</strong> Kulaklığı Sağırlaştır / Aç (Deafen)</li>
-              <li><strong className="text-indigo-200">T veya Boşluk:</strong> Bas-Konuş modunda basılı tutarak konuşma</li>
-              <li>Masada her oyuncunun ses düzeyini ayrı ayrı %0 - %200 arasında ayarlayabilirsiniz.</li>
-            </ul>
           </div>
 
           {/* Action buttons: Test Speech and Reset */}

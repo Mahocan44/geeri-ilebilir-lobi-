@@ -8,6 +8,8 @@ import { announce, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface SesliPistGameProps {
   room: Room;
@@ -15,21 +17,56 @@ interface SesliPistGameProps {
   allUsers: UserProfile[];
 }
 
+export const HAZARD_INFO: Record<'viraj' | 'rampa' | 'dar_yol' | 'çamur', { title: string; requiredCard: string; description: string }> = {
+  viraj: {
+    title: 'Keskin Viraj',
+    requiredCard: 'Keskin Dönüş',
+    description: 'Keskin bir viraj! Güvenle dönmek için "Keskin Dönüş" kartı gerekir.'
+  },
+  rampa: {
+    title: 'Rampa Engeli',
+    requiredCard: 'Rampa Atlayışı',
+    description: 'Uçurumlu bir rampa! Güvenle atlamak için "Rampa Atlayışı" kartı gerekir.'
+  },
+  çamur: {
+    title: 'Çamurlu Yol',
+    requiredCard: 'Arazi Lastiği',
+    description: 'Bataklık çamur birikintisi! Saplanmadan geçmek için "Arazi Lastiği" kartı gerekir.'
+  },
+  dar_yol: {
+    title: 'Dar Yol Geçidi',
+    requiredCard: 'Dar Geçiş',
+    description: 'Dar bir kanyon yolu! Çarpmadan geçmek için "Dar Geçiş" kartı gerekir.'
+  }
+};
+
 const DECK: SesliPistCard[] = [
-  { id: 's1', type: 'speed', name: 'Hızlanma', description: 'Aracınızı 100 metre ileri taşır.', value: 100 },
-  { id: 's2', type: 'speed', name: 'Hızlanma', description: 'Aracınızı 100 metre ileri taşır.', value: 100 },
+  // Hız Kartları
+  { id: 's1', type: 'speed', name: 'Hızlanma', description: 'Aracınızı 100 metre ileri taşır. (Önünüzdeki engellere dikkat edin)', value: 100 },
+  { id: 's2', type: 'speed', name: 'Hızlanma', description: 'Aracınızı 100 metre ileri taşır. (Önünüzdeki engellere dikkat edin)', value: 100 },
   { id: 's3', type: 'speed', name: 'Nitro', description: 'Aracınızı 200 metre ileri taşır.', value: 200 },
   { id: 's4', type: 'speed', name: 'Süper Nitro', description: 'Aracınızı 300 metre ileri taşır. (%50 kaza riski)', value: 300 },
-  { id: 's5', type: 'speed', name: 'Kestirme Yol', description: 'Gizli bir yoldan giderek 250 metre ilerlersiniz.', value: 250 },
-  { id: 'm1', type: 'maneuver', name: 'Keskin Dönüş', description: 'Virajları güvenle dönmenizi sağlar.', value: 0 },
-  { id: 'm2', type: 'maneuver', name: 'Rampa Atlayışı', description: 'Rampalardan güvenle geçmenizi sağlar.', value: 0 },
-  { id: 'm3', type: 'maneuver', name: 'Arazi Lastiği', description: 'Çamur engellerini güvenle geçmenizi sağlar.', value: 0 },
-  { id: 'a1', type: 'attack', name: 'Yağ Birikintisi', description: 'Bir sonraki oyuncunun yola yağ döker.', value: 0 },
-  { id: 'a2', type: 'attack', name: 'Çivi Tuzağı', description: 'Sonraki oyuncunun lastiğini patlatır (kaza yaptırır).', value: 0 },
-  { id: 'a3', type: 'attack', name: 'Çekici', description: 'Bir sonraki oyuncuyu 100 metre geriye çeker.', value: 0 },
-  { id: 'd1', type: 'defense', name: 'Tamir Kiti', description: 'Kaza yapmış aracınızı tamir eder.', value: 0 },
+  { id: 's5', type: 'speed', name: 'Kestirme Yol', description: 'Gizli patikadan giderek pistteki engellere takılmadan 250 metre ilerlersiniz.', value: 250 },
+
+  // Manevra Kartları (Engellerle Birebir Eşleşir)
+  { id: 'm1', type: 'maneuver', name: 'Keskin Dönüş', description: 'Keskin Viraj engellerini güvenle geçmenizi sağlar.', value: 0 },
+  { id: 'm2', type: 'maneuver', name: 'Rampa Atlayışı', description: 'Rampa engellerinden güvenle atlamanızı sağlar.', value: 0 },
+  { id: 'm3', type: 'maneuver', name: 'Arazi Lastiği', description: 'Çamurlu Yol engellerini saplanmadan geçmenizi sağlar.', value: 0 },
+  { id: 'm4', type: 'maneuver', name: 'Dar Geçiş', description: 'Dar Yol Geçidi engellerinden çarpmadan geçmenizi sağlar.', value: 0 },
+  { id: 'm5', type: 'maneuver', name: 'Keskin Dönüş', description: 'Keskin Viraj engellerini güvenle geçmenizi sağlar.', value: 0 },
+  { id: 'm6', type: 'maneuver', name: 'Rampa Atlayışı', description: 'Rampa engellerinden güvenle atlamanızı sağlar.', value: 0 },
+  { id: 'm7', type: 'maneuver', name: 'Arazi Lastiği', description: 'Çamurlu Yol engellerini saplanmadan geçmenizi sağlar.', value: 0 },
+  { id: 'm8', type: 'maneuver', name: 'Dar Geçiş', description: 'Dar Yol Geçidi engellerinden çarpmadan geçmenizi sağlar.', value: 0 },
+
+  // Saldırı Kartları
+  { id: 'a1', type: 'attack', name: 'Yağ Birikintisi', description: 'Sonraki oyuncunun yoluna yağ döker (hızlandığında kayıp kaza yapar).', value: 0 },
+  { id: 'a2', type: 'attack', name: 'Çivi Tuzağı', description: 'Sonraki oyuncunun lastiğini patlatır (anında kaza yaptırır).', value: 0 },
+  { id: 'a3', type: 'attack', name: 'Çekici', description: 'Sonraki oyuncuyu 100 metre geriye çeker.', value: 0 },
+
+  // Savunma Kartları
+  { id: 'd1', type: 'defense', name: 'Tamir Kiti', description: 'Kaza yapmış aracınızı onarır ve yola devam ettirir.', value: 0 },
   { id: 'd2', type: 'defense', name: 'Kalkan', description: 'Bir sonraki saldırıyı veya yağı engeller.', value: 0 },
-  { id: 'd3', type: 'defense', name: 'Hızlı Tamir', description: 'Kaza yapmış aracınızı tamir eder ve anında 50 metre ilerletir.', value: 0 },
+  { id: 'd3', type: 'defense', name: 'Hızlı Tamir', description: 'Kaza yapmış aracı anında tamir eder ve 50 metre ileri fırlatır.', value: 0 },
 ];
 
 const getRandomCard = () => {
@@ -161,17 +198,17 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
             const upcomingHazard = gameState.hazards.find(h => h.distance > botPlayer.distance && h.distance <= botPlayer.distance + 100);
 
             if (upcomingHazard) {
-              const maneuverIndex = botPlayer.hand.findIndex(c =>
-                (c.name === 'Keskin Dönüş' && upcomingHazard.type === 'viraj') ||
-                (c.name === 'Rampa Atlayışı' && upcomingHazard.type === 'rampa') ||
-                (c.name === 'Arazi Lastiği' && upcomingHazard.type === 'çamur') ||
-                (upcomingHazard.type === 'dar_yol' && c.type === 'maneuver')
-              );
+              const hazardInfo = HAZARD_INFO[upcomingHazard.type];
+              const maneuverIndex = botPlayer.hand.findIndex(c => c.name === hazardInfo.requiredCard);
               if (maneuverIndex !== -1) {
                 cardIndexToPlay = maneuverIndex;
               } else {
+                // If no matching maneuver, prioritize shortcut or attack or discard
+                const shortcutIndex = botPlayer.hand.findIndex(c => c.name === 'Kestirme Yol');
                 const attackIndex = botPlayer.hand.findIndex(c => c.type === 'attack');
-                if (attackIndex !== -1) {
+                if (shortcutIndex !== -1) {
+                  cardIndexToPlay = shortcutIndex;
+                } else if (attackIndex !== -1) {
                   cardIndexToPlay = attackIndex;
                 } else {
                   cardIndexToPlay = Math.floor(Math.random() * botPlayer.hand.length);
@@ -300,15 +337,23 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
             playAudioIcon('crash');
           } else {
             newDistance += card.value;
-            logMessage += ` ${card.value} metre ilerledi. Toplam mesafe: ${newDistance} metre.`;
-            playAudioIcon('accelerate');
 
-            const passedHazard = gameState.hazards.find(h => h.distance > player.distance && h.distance <= newDistance);
-            if (passedHazard) {
-              logMessage += ` ${passedHazard.distance}. metredeki ${passedHazard.type} engeline hazırlıksız yakalandı ve kaza yaptı!`;
-              isCrashed = true;
-              newDistance = Math.max(player.distance, passedHazard.distance - 50);
-              playAudioIcon('crash');
+            if (card.name === 'Kestirme Yol') {
+              logMessage += ` Gizli kestirme yoldan giderek pistteki engellere takılmadan ${card.value} metre güvenle ilerledi! Toplam mesafe: ${newDistance} metre.`;
+              playAudioIcon('accelerate');
+            } else {
+              logMessage += ` ${card.value} metre ilerledi. Toplam mesafe: ${newDistance} metre.`;
+              playAudioIcon('accelerate');
+
+              // Check if any obstacle was between player.distance and newDistance on main track
+              const passedHazard = gameState.hazards.find(h => h.distance > player.distance && h.distance <= newDistance);
+              if (passedHazard) {
+                const hazardInfo = HAZARD_INFO[passedHazard.type];
+                logMessage += ` Ancak ${passedHazard.distance}. metredeki ${hazardInfo.title} engeline hazırlıksız hızla daldı ve kaza yaptı! (Bu engeli geçmek için "${hazardInfo.requiredCard}" kartı gerekiyordu).`;
+                isCrashed = true;
+                newDistance = Math.max(player.distance, passedHazard.distance - 50);
+                playAudioIcon('crash');
+              }
             }
           }
         }
@@ -316,23 +361,21 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
         const upcomingHazard = gameState.hazards.find(h => h.distance > player.distance && h.distance <= player.distance + 100);
 
         if (upcomingHazard) {
-          if (
-            (card.name === 'Keskin Dönüş' && upcomingHazard.type === 'viraj') ||
-            (card.name === 'Rampa Atlayışı' && upcomingHazard.type === 'rampa') ||
-            (card.name === 'Arazi Lastiği' && upcomingHazard.type === 'çamur') ||
-            upcomingHazard.type === 'dar_yol'
-          ) {
+          const hazardInfo = HAZARD_INFO[upcomingHazard.type];
+          const isMatching = card.name === hazardInfo.requiredCard;
+
+          if (isMatching) {
             newDistance = upcomingHazard.distance + 50;
-            logMessage += ` ${upcomingHazard.distance}. metredeki ${upcomingHazard.type} engelini başarıyla geçti.`;
+            logMessage += ` ${upcomingHazard.distance}. metredeki ${hazardInfo.title} engelini "${card.name}" kartıyla ustalıkla aştı ve ${newDistance}. metreye ulaştı!`;
             playAudioIcon('turn');
           } else {
-            logMessage += ` Yanlış manevra kartı! ${upcomingHazard.distance}. metredeki ${upcomingHazard.type} engeline çarptı.`;
+            logMessage += ` Yanlış manevra kartı! ${upcomingHazard.distance}. metredeki ${hazardInfo.title} engelini geçmek için "${hazardInfo.requiredCard}" kartı gerekiyordu, "${card.name}" oynandı ve araç kaza yaptı!`;
             isCrashed = true;
             newDistance = Math.max(player.distance, upcomingHazard.distance - 50);
             playAudioIcon('crash');
           }
         } else {
-          logMessage += ` Yakında (100 metre içinde) engel olmadığı için manevra kartı boşa gitti.`;
+          logMessage += ` Yakında (100 metre içinde) engel olmadığı için ${card.name} manevra kartı boşa gitti.`;
         }
       } else if (card.type === 'attack') {
         const nextPlayer = players[nextPlayerId];
@@ -427,12 +470,12 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
       e.preventDefault();
       const nextIndex = (index + 1) % (myPlayer?.hand.length || 1);
       setSelectedCardIndex(nextIndex);
-      document.getElementById(`card-${nextIndex}`)?.focus();
+      document.getElementById(`card-${nextIndex}`)?.focus({ preventScroll: true });
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
       const prevIndex = (index - 1 + (myPlayer?.hand.length || 1)) % (myPlayer?.hand.length || 1);
       setSelectedCardIndex(prevIndex);
-      document.getElementById(`card-${prevIndex}`)?.focus();
+      document.getElementById(`card-${prevIndex}`)?.focus({ preventScroll: true });
     } else if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault();
       if (isMyTurn && gameState?.status === 'playing') {
@@ -473,11 +516,14 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
       if (myPlayer && currentTurn === user.uid) {
         soundEffects.playTurnChime();
         const upcomingHazard = gameState.hazards.find(h => h.distance > myPlayer.distance);
-        const currentTrackInfo =
-          `Şu an ${myPlayer.distance}. metredesiniz. ` +
-          (upcomingHazard
-            ? `Önünüzde ${upcomingHazard.distance - myPlayer.distance} metre sonra bir ${upcomingHazard.type} engeli var.`
-            : `Önünüzde engel yok, bitişe ${gameState.trackLength - myPlayer.distance} metre kaldı.`);
+        let currentTrackInfo = `Şu an ${myPlayer.distance}. metredesiniz. `;
+        if (upcomingHazard) {
+          const hazardInfo = HAZARD_INFO[upcomingHazard.type];
+          const distToHazard = upcomingHazard.distance - myPlayer.distance;
+          currentTrackInfo += `Önünüzde ${distToHazard} metre sonra ${hazardInfo.title} engeli var. (Gereken kart: "${hazardInfo.requiredCard}").`;
+        } else {
+          currentTrackInfo += `Önünüzde engel yok, bitişe ${gameState.trackLength - myPlayer.distance} metre kaldı.`;
+        }
 
         newAnnouncement += `Sıra sizde! ${currentTrackInfo}`;
       } else {
@@ -504,7 +550,7 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
   const trackInfo = myPlayer
     ? `Şu an ${myPlayer.distance}. metredesiniz. ` +
       (upcomingHazard
-        ? `Önünüzde ${upcomingHazard.distance - myPlayer.distance} metre sonra bir ${upcomingHazard.type} engeli var.`
+        ? `Önünüzde ${upcomingHazard.distance - myPlayer.distance} metre sonra ${HAZARD_INFO[upcomingHazard.type].title} engeli var (Gereken: "${HAZARD_INFO[upcomingHazard.type].requiredCard}").`
         : `Önünüzde engel yok, bitişe ${gameState.trackLength - myPlayer.distance} metre kaldı.`)
     : (leadingRacer
         ? `İzleyici Modu: Lider ${leadingRacer.displayName} (${leadingRacer.distance} metrede). Toplam pist ${gameState.trackLength} metre.`
@@ -513,7 +559,7 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
   const announceStatus = () => {
     if (myPlayer) {
       announce(
-        `${trackInfo} ${myPlayer.isCrashed ? 'Kaza yapmış durumdasınız, tamir kiti oynamalısınız.' : ''} ${myPlayer.hasOil ? 'Yolunuzda yağ var!' : ''} ${myPlayer.hasShield ? 'Kalkanınız aktif.' : ''}`,
+        `${trackInfo} ${myPlayer.isCrashed ? 'Kaza yapmış durumdasınız, Tamir Kiti oynamalısınız.' : ''} ${myPlayer.hasOil ? 'Yolunuzda yağ var!' : ''} ${myPlayer.hasShield ? 'Kalkanınız aktif.' : ''}`,
         'assertive'
       );
     } else {
@@ -806,39 +852,161 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
       {/* Help Modal */}
       {showHelpModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" role="dialog" aria-modal="true">
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-6 max-w-md w-full shadow-2xl relative">
+          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-6 max-w-lg w-full shadow-2xl relative max-h-[85vh] overflow-y-auto custom-scrollbar">
             <div className="flex items-center justify-between border-b border-white/10 pb-4 mb-4">
               <h3 className="text-lg font-bold flex items-center gap-2 text-amber-400">
-                <HelpCircle size={20} /> Sesli Pist Kısayolları
+                <HelpCircle size={20} /> Sesli Pist Kuralları ve Kısayollar
               </h3>
-              <button onClick={() => setShowHelpModal(false)} className="p-1.5 text-neutral-400 hover:text-white rounded-lg">
+              <button onClick={() => setShowHelpModal(false)} className="p-1.5 text-neutral-400 hover:text-white rounded-lg" aria-label="Kapat">
                 <X size={18} />
               </button>
             </div>
-            <div className="space-y-3 text-sm text-neutral-300">
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">Ok Tuşları</span>
-                <span className="text-neutral-400">Elinizdeki kartlar arasında gezin</span>
+
+            <div className="space-y-4 text-sm text-neutral-300">
+              {/* Klavye Kısayolları */}
+              <div>
+                <h4 className="font-bold text-amber-300 mb-2 uppercase text-xs tracking-wider">Klavye Kısayolları</h4>
+                <div className="space-y-1.5 bg-neutral-950 p-3 rounded-xl border border-white/5 text-xs">
+                  <div className="flex justify-between py-1 border-b border-white/5">
+                    <span className="font-bold text-white">Sol / Sağ Ok</span>
+                    <span className="text-neutral-400">Kartlar arasında gezin</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-white/5">
+                    <span className="font-bold text-white">Enter / Boşluk</span>
+                    <span className="text-neutral-400">Seçili kartı oyna</span>
+                  </div>
+                  <div className="flex justify-between py-1 border-b border-white/5">
+                    <span className="font-bold text-white">D / Backspace</span>
+                    <span className="text-neutral-400">Seçili kartı at ve yeni kart çek (Pas)</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="font-bold text-white">S Tuşu</span>
+                    <span className="text-neutral-400">Mesafe, önündeki engel ve araç durumunu seslendir</span>
+                  </div>
+                </div>
               </div>
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">Enter / Boşluk</span>
-                <span className="text-neutral-400">Seçili kartı oyna</span>
+
+              {/* Engeller ve Geçiş Manevraları */}
+              <div>
+                <h4 className="font-bold text-amber-300 mb-2 uppercase text-xs tracking-wider">Pist Engelleri ve Manevra Kartları</h4>
+                <div className="space-y-2 bg-neutral-950 p-3 rounded-xl border border-white/5 text-xs">
+                  <div className="p-2 bg-neutral-900 rounded-lg border border-white/5">
+                    <div className="flex items-center justify-between font-bold text-white mb-1">
+                      <span>🏎️ Keskin Viraj</span>
+                      <span className="text-amber-400 font-mono">Keskin Dönüş</span>
+                    </div>
+                    <p className="text-neutral-400">Viraja girmeden önce "Keskin Dönüş" kartı oynanmalıdır.</p>
+                  </div>
+
+                  <div className="p-2 bg-neutral-900 rounded-lg border border-white/5">
+                    <div className="flex items-center justify-between font-bold text-white mb-1">
+                      <span>🚀 Rampa Engeli</span>
+                      <span className="text-amber-400 font-mono">Rampa Atlayışı</span>
+                    </div>
+                    <p className="text-neutral-400">Uçurum rampasından güvenle uçmak için "Rampa Atlayışı" kartı oynanmalıdır.</p>
+                  </div>
+
+                  <div className="p-2 bg-neutral-900 rounded-lg border border-white/5">
+                    <div className="flex items-center justify-between font-bold text-white mb-1">
+                      <span>🚜 Çamurlu Yol</span>
+                      <span className="text-amber-400 font-mono">Arazi Lastiği</span>
+                    </div>
+                    <p className="text-neutral-400">Bataklık ve çamur birikintilerinden geçmek için "Arazi Lastiği" kartı oynanmalıdır.</p>
+                  </div>
+
+                  <div className="p-2 bg-neutral-900 rounded-lg border border-white/5">
+                    <div className="flex items-center justify-between font-bold text-white mb-1">
+                      <span>🛣️ Dar Yol Geçidi</span>
+                      <span className="text-amber-400 font-mono">Dar Geçiş</span>
+                    </div>
+                    <p className="text-neutral-400">Dar kanyon yolundan çarpmadan geçmek için "Dar Geçiş" kartı oynanmalıdır.</p>
+                  </div>
+
+                  <p className="text-[11px] text-amber-400/90 italic pt-1">
+                    ⚠️ Önünüzde engel varken hız kartı oynarsanız araç engele çarpar ve kaza yapar! Sadece <strong>Kestirme Yol</strong> engellerin etrafından güvenle dolanır.
+                  </p>
+                </div>
               </div>
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">D / Backspace</span>
-                <span className="text-neutral-400">Seçili kartı at ve pas geç</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="font-bold">S Tuşu</span>
-                <span className="text-neutral-400">Pist ve araç durumunu seslendir</span>
+
+              {/* Özel Kartlar */}
+              <div>
+                <h4 className="font-bold text-amber-300 mb-2 uppercase text-xs tracking-wider">Taktik ve Savunma Kartları</h4>
+                <div className="grid grid-cols-2 gap-2 text-xs">
+                  <div className="p-2 bg-neutral-950 rounded-lg border border-white/5">
+                    <div className="font-bold text-emerald-400 mb-0.5">Tamir Kiti / Hızlı Tamir</div>
+                    <p className="text-neutral-400">Kaza yapmış aracınızı onarır ve yarışa devam etmenizi sağlar.</p>
+                  </div>
+                  <div className="p-2 bg-neutral-950 rounded-lg border border-white/5">
+                    <div className="font-bold text-blue-400 mb-0.5">Kalkan</div>
+                    <p className="text-neutral-400">Rakiplerin saldırı ve yağ tuzaklarından aracınızı korur.</p>
+                  </div>
+                  <div className="p-2 bg-neutral-950 rounded-lg border border-white/5">
+                    <div className="font-bold text-rose-400 mb-0.5">Yağ & Çivi Tuzağı</div>
+                    <p className="text-neutral-400">Arkanızdaki/sonraki rakibin kaymasını veya lastiğinin patlamasını sağlar.</p>
+                  </div>
+                  <div className="p-2 bg-neutral-950 rounded-lg border border-white/5">
+                    <div className="font-bold text-purple-400 mb-0.5">Çekici</div>
+                    <p className="text-neutral-400">Sonraki oyuncuyu vinçle 100 metre geriye çeker.</p>
+                  </div>
+                </div>
               </div>
             </div>
-            <button onClick={() => setShowHelpModal(false)} className="mt-6 w-full py-3 bg-amber-600 hover:bg-amber-500 rounded-xl font-bold text-white text-sm">
+
+            <button onClick={() => setShowHelpModal(false)} className="mt-5 w-full py-3 bg-amber-600 hover:bg-amber-500 rounded-xl font-bold text-white text-sm">
               Anladım
             </button>
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Sesli Pist"
+        isMyTurn={isMyTurn}
+        turnNotice={isMyTurn ? '🏎️ Senin Sıran: Kart Oyna veya At' : '⏳ Rakipler Sürüyor...'}
+        customStatus={myPlayer ? <span>Mesafe: {myPlayer.distance}/1000m</span> : undefined}
+        onReadState={announceStatus}
+        primaryAction={
+          !gameState?.status || gameState.status === 'waiting'
+            ? isHost
+              ? {
+                  label: 'Yarışı Başlat',
+                  onClick: () => {
+                    const el = document.getElementById('start-race-btn');
+                    if (el) el.click();
+                  },
+                  variant: 'success'
+                }
+              : undefined
+            : isMyTurn && myPlayer && myPlayer.hand.length > 0
+            ? {
+                label: 'Seçili Kartı Sür',
+                onClick: () => {
+                  const idx = selectedCardIndex >= 0 && selectedCardIndex < myPlayer.hand.length ? selectedCardIndex : 0;
+                  handlePlayCard(user.uid, idx);
+                },
+                variant: 'primary'
+              }
+            : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'discard-card',
+            label: 'Kart At (Pas)',
+            onClick: () => {
+              if (myPlayer && myPlayer.hand.length > 0) {
+                const idx = selectedCardIndex >= 0 && selectedCardIndex < myPlayer.hand.length ? selectedCardIndex : 0;
+                handleDiscardCard(user.uid, idx);
+              }
+            }
+          },
+          {
+            id: 'track-status',
+            label: 'Pist Durumu',
+            onClick: announceStatus
+          }
+        ]}
+      />
     </div>
   );
 };

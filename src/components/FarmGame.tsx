@@ -40,6 +40,8 @@ import {
 import { announce, speak } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 import { 
   CROPS_CATALOG, 
   ANIMAL_INFO, 
@@ -137,15 +139,15 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
   const myPlayer = state?.players && user?.uid ? state.players[user.uid] : null;
   const isMyTurn = state?.phase === 'turn_action' && state.activePlayerId === user?.uid;
 
-  // Bot Auto-Play Turn Logic
+  // Bot Auto-Play Turn Logic & Stuck Turn Watchdog
   useEffect(() => {
     if (!isHost || !state || state.phase !== 'turn_action' || !state.activePlayerId) return;
 
-    const currentPlayer = state.players[state.activePlayerId];
+    const currentPlayer = state.players?.[state.activePlayerId];
     if (!currentPlayer || !currentPlayer.isBot) return;
 
     const botId = state.activePlayerId;
-    const botName = currentPlayer.displayName;
+    const botName = currentPlayer.displayName || 'Bot';
 
     const timer = setTimeout(async () => {
       const latestState = stateRef.current;
@@ -156,11 +158,18 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
         isBotExecutingRef.current = true;
         await executeBotFarmTurn(botId, botName, room.id, latestState);
       } catch (err) {
-        console.error('Error executing bot farm turn:', err);
+        console.error('Error executing bot farm turn, forcing fallback turn advance:', err);
+        // Safety Fallback: Never leave game stuck on a bot
+        try {
+          const fallbackLogs = [...(latestState.logs || []), `⏩ ${botName} sırasını tamamladı.`];
+          await finishPlayerTurn(room.id, latestState, latestState.players, fallbackLogs, `${botName} pas geçti.`);
+        } catch (fbErr) {
+          console.error('Fallback turn advance failed:', fbErr);
+        }
       } finally {
         isBotExecutingRef.current = false;
       }
-    }, 2000);
+    }, 1500);
 
     return () => clearTimeout(timer);
   }, [isHost, state?.phase, state?.activePlayerId, state?.currentTurn, room.id]);
@@ -231,9 +240,44 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
 
   // --- BOT ACTIONS ENGINE (GELİŞMİŞ AKILLI STRATEJİ MOTORU) ---
   const executeBotFarmTurn = async (botId: string, botName: string, roomId: string, currentState: FarmState) => {
-    const bot = { ...currentState.players[botId] };
-    const logs = [...currentState.logs];
-    const prices = currentState.marketPrices;
+    const rawBot = currentState.players?.[botId];
+    if (!rawBot) {
+      console.warn('Bot data not found for', botId);
+      const fallbackLogs = [...(currentState.logs || []), `⏩ ${botName} sırasını tamamladı.`];
+      await finishPlayerTurn(roomId, currentState, currentState.players, fallbackLogs, `${botName} işlerini bitirdi.`);
+      return;
+    }
+
+    // Defensive initialization of bot data to prevent any runtime exceptions
+    const bot: FarmPlayerState = {
+      id: botId,
+      displayName: botName,
+      gold: typeof rawBot.gold === 'number' ? rawBot.gold : 60,
+      plots: Array.isArray(rawBot.plots) && rawBot.plots.length > 0 
+        ? rawBot.plots.map(p => ({ ...p })) 
+        : createInitialFarmPlots(),
+      animals: {
+        tavuk: rawBot.animals?.tavuk ?? 0,
+        koyun: rawBot.animals?.koyun ?? 0,
+        inek: rawBot.animals?.inek ?? 0
+      },
+      inventory: {
+        bugday: rawBot.inventory?.bugday ?? 0,
+        misir: rawBot.inventory?.misir ?? 0,
+        cilek: rawBot.inventory?.cilek ?? 0,
+        balkabagi: rawBot.inventory?.balkabagi ?? 0,
+        yumurta: rawBot.inventory?.yumurta ?? 0,
+        yun: rawBot.inventory?.yun ?? 0,
+        sut: rawBot.inventory?.sut ?? 0
+      },
+      hasDog: !!rawBot.hasDog,
+      hasScarecrow: !!rawBot.hasScarecrow,
+      fertilizerBags: rawBot.fertilizerBags ?? 0,
+      isBot: true
+    };
+
+    const logs = [...(currentState.logs || [])];
+    const prices = currentState.marketPrices || calculateBaseMarketPrices(currentState.season || 'ilkbahar');
     const isRaining = currentState.weather === 'yagmurlu';
 
     // 1. ADIM: HASAT (Olgunlaşmış ve hasada hazır tarlaları topla)
@@ -242,9 +286,9 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
       if (p.isHarvestReady && p.crop) {
         const yieldAmount = currentState.weather === 'bereket' ? 2 : 1;
         bot.inventory[p.crop] = (bot.inventory[p.crop] || 0) + yieldAmount;
-        harvestedCrops.push(`${idx + 1}. parselden ${CROPS_CATALOG[p.crop].name}`);
+        harvestedCrops.push(`${idx + 1}. parselden ${CROPS_CATALOG[p.crop]?.name || p.crop}`);
         const emptyPlot: FarmPlot = { 
-          id: p.id, 
+          id: p.id || `plot-${idx + 1}`, 
           crop: null, 
           stage: 0, 
           isWatered: false, 
@@ -276,23 +320,23 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
       }
     }
 
-    // 3. ADIM: AKILLI PAZAR SATIŞI (Ambardaki ürünleri değerlendir)
+    // 3. ADIM: AKILLI PAZAR SATIŞI (Ambardaki ürünleri piyasaya satarak altın kazan)
     let goldGained = 0;
     const soldItemsSummary: string[] = [];
     (Object.keys(bot.inventory) as (keyof typeof bot.inventory)[]).forEach(item => {
       const count = bot.inventory[item] || 0;
       if (count > 0) {
         const itemPrice = prices[item] || 10;
-        // Eğer tur 10+ ise veya tohum parasına ihtiyaç duyuyorsa ya da fiyat yüksekse sat
+        // Satış kararı: Fiyat yüksekse, altın azsa veya son turlardaysak sat
         const isFavorablePrice = itemPrice >= 14;
-        const needsCash = bot.gold < 30;
-        const isLateGame = currentState.currentTurn >= 10;
+        const needsCash = bot.gold < 35;
+        const isLateGame = currentState.currentTurn >= 8;
 
         if (isFavorablePrice || needsCash || isLateGame) {
           const revenue = count * itemPrice;
           goldGained += revenue;
           bot.inventory[item] = 0;
-          soldItemsSummary.push(`${count} adet ${item} (${revenue} Altın)`);
+          soldItemsSummary.push(`${count} adet ${item} (+${revenue} Altın)`);
         }
       }
     });
@@ -303,16 +347,20 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     }
 
     // 4. ADIM: GÜBRELEME (Gerekiyorsa ve bütçe uygunsa gübreleme yap)
-    if (bot.gold >= UPGRADES_INFO.fertilizer.cost + 20) {
+    if (bot.gold >= UPGRADES_INFO.fertilizer.cost + 25 || bot.fertilizerBags > 0) {
       let fertilizedCount = 0;
       bot.plots = bot.plots.map(p => {
         if (p.crop && !p.isFertilized && !p.isHarvestReady && fertilizedCount === 0) {
           const isPlantedThisTurn = p.plantedTurn === currentState.currentTurn;
           const nextStage = p.stage + 1;
           const cropInfo = CROPS_CATALOG[p.crop];
-          const isReady = !isPlantedThisTurn && (nextStage >= cropInfo.growthTurns);
+          const isReady = !isPlantedThisTurn && cropInfo && (nextStage >= cropInfo.growthTurns);
           fertilizedCount++;
-          bot.gold -= UPGRADES_INFO.fertilizer.cost;
+          if (bot.fertilizerBags > 0) {
+            bot.fertilizerBags -= 1;
+          } else {
+            bot.gold -= UPGRADES_INFO.fertilizer.cost;
+          }
           return {
             ...p,
             isFertilized: true,
@@ -328,7 +376,6 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     }
 
     // 5. ADIM: MEVSİMSEL VE STRATEJİK TOHUM EKME
-    // Mevsime ve kalan turlara göre en karlı tohumu seç
     const emptyPlots = bot.plots.filter(p => !p.crop);
     if (emptyPlots.length > 0) {
       let plantedSummary: string[] = [];
@@ -348,7 +395,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
           } else if (bot.gold >= CROPS_CATALOG.bugday.seedCost && remainingTurns >= 1) {
             preferredCrop = 'bugday';
           } else {
-            return p; // Para yetmiyorsa veya tur kalmadıysa ekme
+            return p;
           }
 
           const cropInfo = CROPS_CATALOG[preferredCrop];
@@ -356,7 +403,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
             bot.gold -= cropInfo.seedCost;
             plantedSummary.push(`${pIdx + 1}. parsele ${cropInfo.name}`);
             return {
-              id: p.id,
+              id: p.id || `plot-${pIdx + 1}`,
               crop: preferredCrop,
               stage: 0,
               isWatered: isRaining, // Yağmurluysa ekilir ekilmez sulanmış sayılır
@@ -887,13 +934,27 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     logs: string[],
     actionSummary: string
   ) => {
-    const turnOrder = currentState.turnOrder;
-    const currentIndex = turnOrder.indexOf(currentState.activePlayerId || '');
-    const isRoundComplete = currentIndex >= turnOrder.length - 1;
+    // Validasyon: Sadece mevcut olan oyuncuların ID'lerini içeren turnOrder kullan
+    const availablePlayerIds = Object.keys(currentPlayers);
+    const validTurnOrder = (currentState.turnOrder && currentState.turnOrder.length > 0)
+      ? currentState.turnOrder.filter(id => availablePlayerIds.includes(id))
+      : availablePlayerIds;
+
+    if (validTurnOrder.length === 0) {
+      console.error('No valid players in turn order');
+      return;
+    }
+
+    const currentActiveId = currentState.activePlayerId || '';
+    let currentIndex = validTurnOrder.indexOf(currentActiveId);
+    if (currentIndex === -1) {
+      currentIndex = 0;
+    }
+    const isRoundComplete = currentIndex >= validTurnOrder.length - 1;
 
     if (!isRoundComplete) {
       // Sıradaki oyuncuya geç
-      const nextPlayerId = turnOrder[currentIndex + 1];
+      const nextPlayerId = validTurnOrder[currentIndex + 1];
       await updateDoc(doc(db, 'rooms', roomId), {
         'farmState.activePlayerId': nextPlayerId,
         'farmState.players': currentPlayers,
@@ -924,28 +985,30 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
         p.plots.forEach(plot => {
           plotsVal += 20; // Her parselin arsa değeri
           if (plot.crop) {
-            plotsVal += CROPS_CATALOG[plot.crop].baseSellPrice;
+            plotsVal += CROPS_CATALOG[plot.crop]?.baseSellPrice || 15;
           }
         });
 
         // 3. Hayvanların değeri
         let animalsVal = 
-          (p.animals.tavuk * ANIMAL_INFO.tavuk.cost) +
-          (p.animals.koyun * ANIMAL_INFO.koyun.cost) +
-          (p.animals.inek * ANIMAL_INFO.inek.cost);
+          ((p.animals?.tavuk || 0) * ANIMAL_INFO.tavuk.cost) +
+          ((p.animals?.koyun || 0) * ANIMAL_INFO.koyun.cost) +
+          ((p.animals?.inek || 0) * ANIMAL_INFO.inek.cost);
 
         // 4. Ambardaki ürünlerin değeri
         let inventoryVal = 0;
-        (Object.keys(p.inventory) as (keyof typeof p.inventory)[]).forEach(itemKey => {
-          const count = p.inventory[itemKey] || 0;
-          inventoryVal += count * (currentState.marketPrices[itemKey] || 10);
-        });
+        if (p.inventory) {
+          (Object.keys(p.inventory) as (keyof typeof p.inventory)[]).forEach(itemKey => {
+            const count = p.inventory[itemKey] || 0;
+            inventoryVal += count * (currentState.marketPrices?.[itemKey] || 10);
+          });
+        }
 
         // 5. Başarı ve Koruma Değeri (Köpek + Korkuluk + Çeşitlilik Bonusu)
         let achievementsVal = 0;
         if (p.hasDog) achievementsVal += 40;
         if (p.hasScarecrow) achievementsVal += 25;
-        if (p.animals.tavuk > 0 && p.animals.koyun > 0 && p.animals.inek > 0) {
+        if ((p.animals?.tavuk || 0) > 0 && (p.animals?.koyun || 0) > 0 && (p.animals?.inek || 0) > 0) {
           achievementsVal += 60; // Usta Hayvancı Bonusu
         }
 
@@ -1003,24 +1066,40 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
 
     Object.keys(currentPlayers).forEach(pId => {
       const p = { ...currentPlayers[pId] };
-      const pInventory = { ...p.inventory };
+      const pInventory = { 
+        bugday: p.inventory?.bugday || 0,
+        misir: p.inventory?.misir || 0,
+        cilek: p.inventory?.cilek || 0,
+        balkabagi: p.inventory?.balkabagi || 0,
+        yumurta: p.inventory?.yumurta || 0,
+        yun: p.inventory?.yun || 0,
+        sut: p.inventory?.sut || 0
+      };
+      const pAnimals = {
+        tavuk: p.animals?.tavuk || 0,
+        koyun: p.animals?.koyun || 0,
+        inek: p.animals?.inek || 0
+      };
 
       // A. Hayvanlardan ürün toplama
-      if (p.animals.tavuk > 0) {
-        pInventory.yumurta = (pInventory.yumurta || 0) + p.animals.tavuk;
+      if (pAnimals.tavuk > 0) {
+        pInventory.yumurta += pAnimals.tavuk;
       }
-      if (p.animals.koyun > 0) {
-        pInventory.yun = (pInventory.yun || 0) + p.animals.koyun;
+      if (pAnimals.koyun > 0) {
+        pInventory.yun += pAnimals.koyun;
       }
-      if (p.animals.inek > 0) {
-        pInventory.sut = (pInventory.sut || 0) + p.animals.inek;
+      if (pAnimals.inek > 0) {
+        pInventory.sut += pAnimals.inek;
       }
 
       // B. Tarladaki ekinlerin büyümesi
-      const updatedPlots = p.plots.map(plot => {
+      const pPlots = Array.isArray(p.plots) ? p.plots : createInitialFarmPlots();
+      const updatedPlots = pPlots.map(plot => {
         if (!plot.crop) return plot;
 
         const cropInfo = CROPS_CATALOG[plot.crop];
+        if (!cropInfo) return plot;
+
         // Eğer sulandıysa veya hava yağmurluysa büyür
         let shouldGrow = plot.isWatered || newWeather === 'yagmurlu';
         let currentStage = plot.stage;
@@ -1039,15 +1118,15 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
         };
       });
 
-      // C. Rastgele Olay Kontrolü (Tilki / Karga)
+      // C. Rastgele Olay Kontrolü (Tilki / Fırtına)
       const eventRoll = Math.random();
-      if (eventRoll < 0.15 && (p.animals.tavuk > 0 || p.animals.koyun > 0)) {
+      if (eventRoll < 0.15 && (pAnimals.tavuk > 0 || pAnimals.koyun > 0)) {
         // Kurt/Tilki saldırısı
         if (p.hasDog) {
           logs.push(`🐕 ${p.displayName}'in Çoban Köpeği gece gelen tilkiyi kovaladı!`);
         } else {
-          if (p.animals.tavuk > 0) {
-            p.animals.tavuk -= 1;
+          if (pAnimals.tavuk > 0) {
+            pAnimals.tavuk -= 1;
             logs.push(`🦊 Tilki gece ${p.displayName}'in kümesinden 1 Tavuk çaldı! (Köpek alarak korunabilirsin)`);
           }
         }
@@ -1055,6 +1134,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
 
       updatedPlayers[pId] = {
         ...p,
+        animals: pAnimals,
         inventory: pInventory,
         plots: updatedPlots
       };
@@ -1063,7 +1143,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     logs.push(`☀️ Tur ${nextTurn}/${currentState.maxTurns} başladı. Mevsim: ${getSeasonName(newSeason)}, Hava: ${getWeatherName(newWeather)}.`);
 
     // Başa dön, 1. oyuncu başlasın
-    const firstPlayerId = turnOrder[0];
+    const firstPlayerId = validTurnOrder[0];
 
     await updateDoc(doc(db, 'rooms', roomId), {
       'farmState.currentTurn': nextTurn,
@@ -1071,6 +1151,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
       'farmState.weather': newWeather,
       'farmState.marketPrices': newMarketPrices,
       'farmState.activePlayerId': firstPlayerId,
+      'farmState.turnOrder': validTurnOrder,
       'farmState.players': updatedPlayers,
       'farmState.logs': logs.slice(-30),
       'farmState.lastEventSummary': `Tur ${nextTurn} başladı.`
@@ -1086,7 +1167,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     soundEffects.playRoosterCrow();
 
     try {
-      const allPlayerIds = [...room.players, ...(room.botIds || [])];
+      const allPlayerIds = Array.from(new Set([...(room.players || []), ...(room.botIds || [])]));
       if (allPlayerIds.length < 1) {
         playSpeech('Oyuna başlamak için en az 1 oyuncu olmalı.', true);
         return;
@@ -1281,7 +1362,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-3">
-            {room.players.map(pId => {
+            {(room.players || []).map(pId => {
               const u = allUsers.find(x => x.uid === pId);
               return (
                 <div key={pId} className="flex items-center justify-between p-3 bg-slate-950/70 border border-slate-800 rounded-xl">
@@ -2020,8 +2101,8 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
           <h4 className="font-bold text-slate-200">Masadaki Çiftliklerin Durumu</h4>
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             {(Object.values(state.players || {}) as FarmPlayerState[]).map(p => {
-              const totalAnimals = p.animals.tavuk + p.animals.koyun + p.animals.inek;
-              const readyPlots = p.plots.filter(x => x.isHarvestReady).length;
+              const totalAnimals = (p.animals?.tavuk || 0) + (p.animals?.koyun || 0) + (p.animals?.inek || 0);
+              const readyPlots = (p.plots || []).filter(x => x.isHarvestReady).length;
 
               return (
                 <div key={p.id} className="p-3 bg-slate-950/70 rounded-xl border border-slate-800 space-y-2">
@@ -2097,6 +2178,81 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Bereketli Çiftlik"
+        isMyTurn={isMyTurn}
+        turnNotice={isMyTurn ? `🌾 Senin Çiftlik Turun (Tur ${state?.currentTurn || 1}/12)` : '⏳ Diğer Çiftçiler Çalışıyor...'}
+        customStatus={myPlayer ? <span>🪙 {myPlayer.gold} Altın | 🌾 {Object.values(myPlayer.inventory || {}).reduce((a: number, b: any) => a + Number(b || 0), 0)} Mahsul</span> : undefined}
+        onReadState={() => {
+          if (myPlayer) {
+            playSpeech(`Çiftlik Durumu: ${myPlayer.gold || 0} altın, ${(myPlayer.plots || []).filter(p => p.crop).length} ekili parsel, ${(myPlayer.plots || []).filter(p => p.isHarvestReady).length} hasada hazır ekin. Hayvanlar: ${myPlayer.animals?.tavuk || 0} tavuk, ${myPlayer.animals?.koyun || 0} koyun, ${myPlayer.animals?.inek || 0} inek.`);
+          }
+        }}
+        primaryAction={
+          !state?.phase || state.phase === 'waiting'
+            ? isHost
+              ? {
+                  label: 'Çiftliği Başlat',
+                  onClick: () => {
+                    const el = document.getElementById('start-farm-game-btn');
+                    if (el) el.click();
+                  },
+                  variant: 'success'
+                }
+              : undefined
+            : isMyTurn
+            ? {
+                label: 'Turu Bitir (Pass)',
+                onClick: handleEndTurn,
+                variant: 'primary'
+              }
+            : undefined
+        }
+        secondaryActions={
+          isMyTurn
+            ? [
+                {
+                  id: 'sell-all',
+                  label: 'Tümünü Sat',
+                  onClick: handleSellAllProduce
+                },
+                {
+                  id: 'water-all',
+                  label: 'Tarlayı Sula',
+                  onClick: () => {
+                    if (myPlayer) {
+                      const unwateredIdx = myPlayer.plots.findIndex(p => p.crop && !p.isWatered);
+                      if (unwateredIdx !== -1) handleWaterPlot(unwateredIdx);
+                      else playSpeech('Sulanacak ekili parsel kalmadı.');
+                    }
+                  }
+                }
+              ]
+            : [
+                {
+                  id: 'read-market',
+                  label: 'Piyasa',
+                  onClick: () => {
+                    if (state && state.marketPrices) {
+                      const p = state.marketPrices;
+                      playSpeech(`Köy Pazarı Fiyatları (${getSeasonName(state.season)}): Buğday ${p.bugday || 12} altın, Mısır ${p.misir || 18} altın, Havuç ${p.havuc || 25} altın, Domates ${p.domates || 35} altın, Çilek ${p.cilek || 50} altın, Yumurta ${p.yumurta || 10} altın, Yün ${p.yun || 30} altın, Süt ${p.sut || 60} altın.`);
+                    }
+                  }
+                },
+                {
+                  id: 'read-farm',
+                  label: 'Çiftliğim',
+                  onClick: () => {
+                    if (myPlayer) {
+                      playSpeech(`${myPlayer.gold || 0} altın, ${(myPlayer.plots || []).filter(p => p.isHarvestReady).length} hasada hazır tarla, ${myPlayer.animals?.tavuk || 0} tavuk, ${myPlayer.animals?.inek || 0} inek.`);
+                    }
+                  }
+                }
+              ]
+        }
+      />
     </div>
   );
 };

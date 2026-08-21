@@ -7,6 +7,8 @@ import { Skull, Shield, HeartPulse, User, Moon, Sun, Vote, Eye, Target, X, Troph
 import { announce, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface KatilKimGameProps {
   room: Room;
@@ -167,10 +169,11 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
   useEffect(() => {
     if (!isHost || !state || state.phase !== 'night' || state.winner) return;
 
-    const aliveKatils = players.filter(p => (p.role === 'katil' || p.role === 'mafya_babasi') && !state.deadPlayers.includes(p.id));
-    const aliveDoctors = players.filter(p => p.role === 'doktor' && !state.deadPlayers.includes(p.id));
-    const alivePolice = players.filter(p => p.role === 'polis' && !state.deadPlayers.includes(p.id));
-    const aliveWatchers = players.filter(p => p.role === 'gozcu' && !state.deadPlayers.includes(p.id));
+    const deadList = state.deadPlayers || [];
+    const aliveKatils = players.filter(p => (p.role === 'katil' || p.role === 'mafya_babasi') && !deadList.includes(p.id));
+    const aliveDoctors = players.filter(p => p.role === 'doktor' && !deadList.includes(p.id));
+    const alivePolice = players.filter(p => p.role === 'polis' && !deadList.includes(p.id));
+    const aliveWatchers = players.filter(p => p.role === 'gozcu' && !deadList.includes(p.id));
 
     const katilActed = aliveKatils.length === 0 || state.nightActions?.killTarget;
     const doctorActed = aliveDoctors.length === 0 || state.nightActions?.saveTarget;
@@ -186,7 +189,8 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
   useEffect(() => {
     if (!isHost || !state || state.phase !== 'day_voting' || state.winner) return;
 
-    const alivePlayersCount = players.filter(p => !state.deadPlayers.includes(p.id)).length;
+    const deadList = state.deadPlayers || [];
+    const alivePlayersCount = players.filter(p => !deadList.includes(p.id)).length;
     const voteCount = Object.keys(state.votes || {}).length;
 
     if (voteCount >= alivePlayersCount && alivePlayersCount > 0) {
@@ -196,8 +200,8 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
 
   const resolveNight = async () => {
     if (!state) return;
-    let newDeadPlayers = [...state.deadPlayers];
-    let logs = [...state.logs];
+    let newDeadPlayers = [...(state.deadPlayers || [])];
+    let logs = [...(state.logs || [])];
     let killed: string | null = null;
     let hunterDied: boolean = false;
     let hunterId: string | null = null;
@@ -230,16 +234,17 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
     if (state.nightActions?.watchTarget) {
       const targetId = state.nightActions.watchTarget;
       const visits: Record<string, string> = {};
+      const deadList = state.deadPlayers || [];
       if (state.nightActions.killTarget) {
-        const killers = players.filter(p => (p.role === 'katil' || p.role === 'mafya_babasi') && !state.deadPlayers.includes(p.id));
+        const killers = players.filter(p => (p.role === 'katil' || p.role === 'mafya_babasi') && !deadList.includes(p.id));
         killers.forEach(k => (visits[k.id] = state.nightActions.killTarget!));
       }
       if (state.nightActions.saveTarget) {
-        const doctors = players.filter(p => p.role === 'doktor' && !state.deadPlayers.includes(p.id));
+        const doctors = players.filter(p => p.role === 'doktor' && !deadList.includes(p.id));
         doctors.forEach(d => (visits[d.id] = state.nightActions.saveTarget!));
       }
       if (state.nightActions.investigateTarget) {
-        const police = players.filter(p => p.role === 'polis' && !state.deadPlayers.includes(p.id));
+        const police = players.filter(p => p.role === 'polis' && !deadList.includes(p.id));
         police.forEach(pol => (visits[pol.id] = state.nightActions.investigateTarget!));
       }
       watchResult = { target: targetId, visited: visits[targetId] || null };
@@ -408,8 +413,8 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
     const targetPlayer = players.find(p => p.id === targetId);
     announce(`Avcı intikamını aldı! ${targetPlayer?.displayName} vuruldu.`);
 
-    let newDeadPlayers = [...state.deadPlayers, targetId];
-    let logs = [...state.logs, `Avcı intikamını aldı! ${targetPlayer?.displayName} öldürüldü.`];
+    let newDeadPlayers = [...(state.deadPlayers || []), targetId];
+    let logs = [...(state.logs || []), `Avcı intikamını aldı! ${targetPlayer?.displayName} öldürüldü.`];
 
     const remainingKatils = players.filter(p => (p.role === 'katil' || p.role === 'mafya_babasi') && !newDeadPlayers.includes(p.id)).length;
     const remainingCivilians = players.filter(p => p.role !== 'katil' && p.role !== 'mafya_babasi' && !newDeadPlayers.includes(p.id)).length;
@@ -466,8 +471,9 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
   };
 
   const announcePlayerSummary = () => {
-    const alive = players.filter(p => !state?.deadPlayers.includes(p.id));
-    const dead = players.filter(p => state?.deadPlayers.includes(p.id));
+    const deadList = state?.deadPlayers || [];
+    const alive = players.filter(p => !deadList.includes(p.id));
+    const dead = players.filter(p => deadList.includes(p.id));
     announce(
       `Toplam ${players.length} oyuncu var. ${alive.length} kişi hayatta (${alive.map(a => a.displayName).join(', ')}), ${dead.length} kişi öldü. Senin rolün: ${renderRoleName(myPlayer?.role || '')}.`,
       'assertive'
@@ -505,7 +511,7 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
     }
     e.preventDefault();
     setFocusedPlayerIndex(nextIndex);
-    document.getElementById(`katil-player-btn-${nextIndex}`)?.focus();
+    document.getElementById(`katil-player-btn-${nextIndex}`)?.focus({ preventScroll: true });
   };
 
   const getMyNightTarget = () => {
@@ -840,6 +846,65 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Katil Kim"
+        isMyTurn={!isDead && (state?.phase === 'night' || state?.phase === 'day_voting' || state?.phase === 'avci_revenge')}
+        turnNotice={
+          state?.phase === 'night'
+            ? '🌙 Gece Evresi - Aksiyonunu Seç'
+            : state?.phase === 'day_voting'
+            ? '🗳️ Oylama Evresi - Şüpheliyi Seç'
+            : state?.phase === 'day_discussion'
+            ? '☀️ Gündüz Tartışması'
+            : state?.phase === 'avci_revenge'
+            ? '🏹 Avcı İntikamı'
+            : 'Oyun Bekleniyor'
+        }
+        customStatus={myPlayer?.role ? <span>Rolünüz: {renderRoleName(myPlayer.role)}</span> : undefined}
+        onReadState={announcePhaseSummary}
+        primaryAction={
+          !state?.phase
+            ? isHost
+              ? {
+                  label: 'Rolleri Dağıt & Başlat',
+                  onClick: () => {
+                    const el = document.getElementById('start-katil-kim-btn');
+                    if (el) el.click();
+                  },
+                  variant: 'success'
+                }
+              : undefined
+            : state.phase === 'day_discussion' && isHost
+            ? {
+                label: 'Oylamaya Geç',
+                onClick: async () => {
+                  try {
+                    await updateDoc(doc(db, 'rooms', room.id), { 'katilKimState.phase': 'day_voting' });
+                  } catch (e) {}
+                },
+                variant: 'primary'
+              }
+            : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'read-players',
+            label: 'Oyuncular',
+            onClick: announcePlayerSummary
+          },
+          {
+            id: 'read-role',
+            label: 'Rolüm',
+            onClick: () => {
+              if (myPlayer?.role) {
+                announce(`Rolünüz: ${renderRoleName(myPlayer.role)}. ${myPlayer.role === 'katil' ? 'Gece sivilleri yok edin.' : myPlayer.role === 'doktor' ? 'Gece bir oyuncuyu koruyun.' : myPlayer.role === 'polis' ? 'Gece bir oyuncunun kimliğini araştırın.' : 'Kasabayı korumak için katili bulun ve oylayın.'}`, 'assertive');
+              }
+            }
+          }
+        ]}
+      />
     </div>
   );
 };

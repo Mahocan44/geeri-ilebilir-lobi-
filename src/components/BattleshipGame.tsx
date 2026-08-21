@@ -7,6 +7,8 @@ import { motion } from 'motion/react';
 import { announce, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface BattleshipGameProps {
   room: Room;
@@ -36,9 +38,14 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
   const [ttsActive, setTtsActive] = useState<boolean>(getTtsEnabled());
   const [showHelpModal, setShowHelpModal] = useState(false);
 
-  const state = room.battleshipState || { phase: 'placement', turn: '', winner: null, logs: [] };
+  const state = {
+    phase: room.battleshipState?.phase || 'placement',
+    turn: room.battleshipState?.turn || '',
+    winner: room.battleshipState?.winner || null,
+    logs: Array.isArray(room.battleshipState?.logs) ? room.battleshipState.logs : []
+  };
   const isHost = room.createdBy === user.uid;
-  const opponentId = room.players.find(id => id !== user.uid);
+  const opponentId = (room.players || []).find(id => id !== user.uid);
   const currentShipIndex = myPlayerData?.ships?.length || 0;
 
   const toggleTts = () => {
@@ -122,7 +129,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
   useEffect(() => {
     if (!isHost || state.phase === 'finished') return;
 
-    const botId = room.players.find(id => (room.botIds || []).includes(id));
+    const botId = (room.players || []).find(id => (room.botIds || []).includes(id));
     if (!botId) return;
 
     const handleBotAction = async () => {
@@ -227,10 +234,10 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     const { pos, by } = shot;
     let newlySunkShip: BattleshipShip | undefined;
     let hit = false;
-    const updatedShips = botData.ships.map(s => {
-      if (s.positions.includes(pos)) {
+    const updatedShips = (botData.ships || []).map(s => {
+      if ((s.positions || []).includes(pos)) {
         hit = true;
-        const newHits = [...s.hits, pos];
+        const newHits = [...(s.hits || []), pos];
         const isSunk = newHits.length === s.size;
         const updated = { ...s, hits: newHits, isSunk };
         if (isSunk) newlySunkShip = updated;
@@ -316,7 +323,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     e.preventDefault();
     setFocusedCell({ r: nr, c: nc });
     const cellId = isOpponent ? `opp-cell-${nr}-${nc}` : `cell-${nr}-${nc}`;
-    document.getElementById(cellId)?.focus();
+    document.getElementById(cellId)?.focus({ preventScroll: true });
   };
 
   const announceBoardSummary = () => {
@@ -397,7 +404,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
         return;
       }
       const pos = `${nr}-${nc}`;
-      if (myPlayerData.ships.some(s => s.positions.includes(pos))) {
+      if ((myPlayerData?.ships || []).some(s => (s.positions || []).includes(pos))) {
         announce('Bu karede zaten başka bir gemi var!');
         return;
       }
@@ -414,7 +421,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       isSunk: false
     };
 
-    const updatedShips = [...myPlayerData.ships, newShip];
+    const updatedShips = [...(myPlayerData?.ships || []), newShip];
     await updateDoc(doc(db, 'rooms', room.id, 'battleshipPlayers', user.uid), {
       ships: updatedShips,
       isReady: updatedShips.length === SHIPS_CONFIG.length
@@ -587,7 +594,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       const shot = myPlayerData?.shots[`${r}-${c}`];
       let label = `${oppName} alanı, ${coord}`;
       if (shot === 'hit') {
-        const sunkShip = opponentData?.ships?.find(s => s.isSunk && s.positions.includes(`${r}-${c}`));
+        const sunkShip = (opponentData?.ships || []).find(s => s.isSunk && (s.positions || []).includes(`${r}-${c}`));
         label += `, Vuruldu${sunkShip ? ` (${sunkShip.name} battı)` : ''}`;
       } else if (shot === 'miss') {
         label += ', Karavana';
@@ -597,7 +604,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       return label;
     } else {
       const pos = `${r}-${c}`;
-      const ship = myPlayerData?.ships.find(s => s.positions.includes(pos));
+      const ship = (myPlayerData?.ships || []).find(s => (s.positions || []).includes(pos));
       const shot = opponentData?.shots[pos];
       let label = `Senin alanın, ${coord}`;
       if (ship) {
@@ -745,7 +752,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                           <th className="w-8 h-8 text-[10px] text-neutral-600 font-bold">{String.fromCharCode(65 + r)}</th>
                           {Array.from({ length: GRID_SIZE }).map((_, c) => {
                             const pos = `${r}-${c}`;
-                            const isShip = myPlayerData?.ships.some(s => s.positions.includes(pos));
+                            const isShip = (myPlayerData?.ships || []).some(s => (s.positions || []).includes(pos));
                             return (
                               <td key={c} className="p-0">
                                 <button
@@ -779,7 +786,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                   <Anchor size={14} /> Senin Donanman
                 </h3>
                 <span className="text-xs text-blue-400 font-bold">
-                  {myPlayerData?.ships.filter(s => !s.isSunk).length || 0} Gemi Hayatta
+                  {(myPlayerData?.ships || []).filter(s => !s.isSunk).length || 0} Gemi Hayatta
                 </span>
               </div>
               <table className="border-collapse bg-neutral-900 border-2 border-white/10 rounded-2xl overflow-hidden shadow-2xl" role="grid" aria-label="Senin Savunma Haritan">
@@ -797,7 +804,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                       <th className="w-9 h-9 text-[11px] text-neutral-600 font-bold">{String.fromCharCode(65 + r)}</th>
                       {Array.from({ length: GRID_SIZE }).map((_, c) => {
                         const pos = `${r}-${c}`;
-                        const ship = myPlayerData?.ships.find(s => s.positions.includes(pos));
+                        const ship = (myPlayerData?.ships || []).find(s => (s.positions || []).includes(pos));
                         const shot = opponentData?.shots[pos];
                         return (
                           <td key={c} className="p-0">
@@ -825,7 +832,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                   <Target size={14} /> {opponentData?.displayName || 'Rakip'} Donanması (Ateş Et!)
                 </h3>
                 <span className="text-xs text-emerald-400 font-bold">
-                  {opponentData?.ships?.filter(s => s.isSunk).length || 0} Batırıldı
+                  {(opponentData?.ships || []).filter(s => s.isSunk).length || 0} Batırıldı
                 </span>
               </div>
               <table className="border-collapse bg-neutral-900 border-2 border-emerald-500/30 rounded-2xl overflow-hidden shadow-2xl" role="grid" aria-label={`${opponentData?.displayName || 'Rakip'} Hedef Haritası`}>
@@ -844,7 +851,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                       {Array.from({ length: GRID_SIZE }).map((_, c) => {
                         const pos = `${r}-${c}`;
                         const shot = myPlayerData?.shots[pos];
-                        const sunkShip = opponentData?.ships?.find(s => s.isSunk && s.positions.includes(pos));
+                        const sunkShip = (opponentData?.ships || []).find(s => s.isSunk && (s.positions || []).includes(pos));
 
                         return (
                           <td key={c} className="p-0">
@@ -958,6 +965,71 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Amiral Battı"
+        isMyTurn={state.phase === 'battle' ? state.turn === user.uid : state.phase === 'placement' && !myPlayerData?.isReady}
+        turnNotice={
+          state.phase === 'placement'
+            ? myPlayerData?.isReady ? 'Filo Hazır - Rakip Bekleniyor' : 'Gemi Yerleşimi Yapılıyor'
+            : state.phase === 'battle'
+            ? state.turn === user.uid ? '🎯 Senin Sıran - Atış Yap!' : '⏳ Rakibin Atışı Bekleniyor'
+            : 'Oyun Sona Erdi'
+        }
+        customStatus={
+          state.phase === 'battle' ? (
+            <span>
+              Batırılan: {opponentData?.ships?.filter(s => s.isSunk).length || 0}/5 Gemi
+            </span>
+          ) : undefined
+        }
+        onReadState={() => {
+          if (state.phase === 'placement') {
+            announce(`Gemi Yerleşimi Evresi. ${myPlayerData?.ships?.length || 0} / 5 gemi yerleştirildi. Yön: ${placementOrientation === 'h' ? 'Yatay' : 'Dikey'}.`, 'assertive');
+          } else if (state.phase === 'battle') {
+            const isTurn = state.turn === user.uid;
+            announce(`Savaş Devam Ediyor. ${isTurn ? 'Sıra sizde, hedef koordinat seçip ateş ediniz.' : 'Rakibin atışı bekleniyor.'} Batırılan düşman gemisi: ${opponentData?.ships?.filter(s => s.isSunk).length || 0} / 5.`, 'assertive');
+          }
+        }}
+        primaryAction={
+          state.phase === 'placement' && !myPlayerData?.isReady
+            ? {
+                label: 'Otomatik Yerleştir',
+                onClick: autoPlaceShips,
+                variant: 'success'
+              }
+            : state.phase === 'placement' && myPlayerData?.isReady
+            ? {
+                label: 'Yeniden Diz',
+                onClick: resetPlacement,
+                variant: 'danger'
+              }
+            : undefined
+        }
+        secondaryActions={[
+          {
+            id: 'rotate-ship',
+            label: state.phase === 'placement' ? `Yön: ${placementOrientation === 'h' ? 'Yatay' : 'Dikey'}` : 'Filo Durumu',
+            onClick: () => {
+              if (state.phase === 'placement') {
+                const next = placementOrientation === 'h' ? 'v' : 'h';
+                setPlacementOrientation(next);
+                announce(`Gemi yerleşim yönü ${next === 'h' ? 'Yatay' : 'Dikey'} olarak değiştirildi.`);
+              } else {
+                const myAlive = myPlayerData?.ships?.filter(s => !s.isSunk).length || 0;
+                const oppAlive = 5 - (opponentData?.ships?.filter(s => s.isSunk).length || 0);
+                announce(`Kalan filonuz: ${myAlive} gemi. Kalan düşman filosu: ${oppAlive} gemi.`);
+              }
+            }
+          },
+          {
+            id: 'auto-place',
+            label: 'Oto Diz',
+            onClick: autoPlaceShips
+          }
+        ]}
+      />
     </div>
   );
 }

@@ -226,10 +226,10 @@ export const ProfileStatsSection: React.FC<ProfileStatsSectionProps> = ({ stats,
               : 'text-neutral-400 hover:text-white hover:bg-white/5'
           }`}
         >
-          Başarılar ({summary.achievements.filter(a => a.unlocked).length}/{summary.achievements.length})
+          Başarılar ({(summary.achievements || []).filter(a => a.unlocked).length}/{(summary.achievements || []).length})
         </button>
 
-        {summary.recentGames.length > 0 && (
+        {(summary.recentGames || []).length > 0 && (
           <button
             role="tab"
             id="tab-history"
@@ -464,14 +464,14 @@ export const ProfileStatsSection: React.FC<ProfileStatsSectionProps> = ({ stats,
         )}
 
         {/* Panel 4: Recent Game History */}
-        {activeTab === 'history' && summary.recentGames.length > 0 && (
+        {activeTab === 'history' && (summary.recentGames || []).length > 0 && (
           <div 
             id="panel-history" 
             role="tabpanel" 
             aria-labelledby="tab-history"
             className="space-y-2.5"
           >
-            {summary.recentGames.map((rec) => {
+            {(summary.recentGames || []).map((rec) => {
               const cfg = GAME_TYPE_CONFIG[rec.gameType] || GAME_TYPE_CONFIG['Genel'];
               const dateStr = new Date(rec.timestamp).toLocaleDateString('tr-TR', {
                 day: 'numeric',

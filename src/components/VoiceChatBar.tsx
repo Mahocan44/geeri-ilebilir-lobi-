@@ -23,12 +23,12 @@ import {
   PhoneCall, 
   PhoneOff, 
   Sliders, 
-  User as UserIcon, 
   Volume1, 
-  Check, 
   ChevronDown, 
   ChevronUp,
-  Settings
+  Settings,
+  RefreshCw,
+  AlertCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { soundEffects } from '../lib/soundEffects';
@@ -45,8 +45,110 @@ const ICE_SERVERS: RTCConfiguration = {
   iceServers: [
     { urls: 'stun:stun.l.google.com:19302' },
     { urls: 'stun:stun1.l.google.com:19302' },
-    { urls: 'stun:stun2.l.google.com:19302' }
-  ]
+    { urls: 'stun:stun2.l.google.com:19302' },
+    { urls: 'stun:stun3.l.google.com:19302' },
+    { urls: 'stun:stun4.l.google.com:19302' },
+    { urls: 'stun:stun.services.mozilla.com' },
+    { urls: 'stun:global.stun.twilio.com:3478' }
+  ],
+  iceCandidatePoolSize: 10
+};
+
+// Dedicated Remote Audio Element Component to guarantee DOM attachment, WebAudio unlock and robust playback
+const RemoteAudioPlayer: React.FC<{
+  peerId: string;
+  stream: MediaStream;
+  volume: number;
+  isLocallyMuted: boolean;
+  isDeafened: boolean;
+  onSpeakingChange?: (peerId: string, isSpeaking: boolean) => void;
+}> = ({ peerId, stream, volume, isLocallyMuted, isDeafened, onSpeakingChange }) => {
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const animFrameRef = useRef<number | null>(null);
+
+  // Setup Audio Analysis for incoming remote voice to detect speaking
+  useEffect(() => {
+    let ctx: AudioContext | null = null;
+    try {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx && stream && stream.getAudioTracks().length > 0) {
+        ctx = new AudioCtx();
+        if (ctx.state === 'suspended') {
+          ctx.resume().catch(() => {});
+        }
+        const source = ctx.createMediaStreamSource(stream);
+        const analyser = ctx.createAnalyser();
+        analyser.fftSize = 256;
+        analyser.smoothingTimeConstant = 0.3;
+        source.connect(analyser);
+        analyserRef.current = analyser;
+
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+        const checkVolume = () => {
+          if (!analyserRef.current) return;
+          analyserRef.current.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i++) {
+            sum += dataArray[i];
+          }
+          const avg = sum / dataArray.length;
+          const speaking = avg > 14;
+          onSpeakingChange?.(peerId, speaking);
+          animFrameRef.current = requestAnimationFrame(checkVolume);
+        };
+        checkVolume();
+      }
+    } catch (e) {
+      console.warn('Remote audio analyser error:', e);
+    }
+
+    return () => {
+      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
+      if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+      onSpeakingChange?.(peerId, false);
+    };
+  }, [peerId, stream, onSpeakingChange]);
+
+  useEffect(() => {
+    if (audioRef.current && stream) {
+      if (audioRef.current.srcObject !== stream) {
+        audioRef.current.srcObject = stream;
+      }
+      const targetVol = isLocallyMuted ? 0 : Math.min(1, Math.max(0, volume / 100));
+      audioRef.current.volume = targetVol;
+      audioRef.current.muted = isDeafened || isLocallyMuted;
+
+      const playPromise = audioRef.current.play();
+      if (playPromise !== undefined) {
+        playPromise.catch((err) => {
+          console.warn(`Autoplay blocked for peer ${peerId}, adding interaction listener:`, err);
+          // Unlock on any user interaction anywhere on the window
+          const unlock = () => {
+            if (audioRef.current) {
+              audioRef.current.play().catch(() => {});
+            }
+            window.removeEventListener('click', unlock);
+            window.removeEventListener('keydown', unlock);
+            window.removeEventListener('touchstart', unlock);
+          };
+          window.addEventListener('click', unlock, { once: true });
+          window.addEventListener('keydown', unlock, { once: true });
+          window.addEventListener('touchstart', unlock, { once: true });
+        });
+      }
+    }
+  }, [stream, volume, isLocallyMuted, isDeafened, peerId]);
+
+  return (
+    <audio
+      ref={audioRef}
+      autoPlay
+      playsInline
+      className="hidden"
+      aria-hidden="true"
+    />
+  );
 };
 
 export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, user }) => {
@@ -60,12 +162,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
   const [playerVolumes, setPlayerVolumes] = useState<Record<string, number>>({});
   const [playerMutedLocally, setPlayerMutedLocally] = useState<Record<string, boolean>>({});
   const [isSpeakingLocally, setIsSpeakingLocally] = useState(false);
-  const [speakingPeers, setSpeakingPeers] = useState<Record<string, boolean>>({});
+  const [remoteSpeakingMap, setRemoteSpeakingMap] = useState<Record<string, boolean>>({});
   const [activeSpeakingBots, setActiveSpeakingBots] = useState<string[]>([]);
+  const [remoteStreams, setRemoteStreams] = useState<Record<string, MediaStream>>({});
   const [showSettings, setShowSettings] = useState(false);
   const [showPeerList, setShowPeerList] = useState(false);
   const [micPermissionError, setMicPermissionError] = useState<string | null>(null);
+  const [connectionStatusText, setConnectionStatusText] = useState<string>('');
+  const [localMicLevel, setLocalMicLevel] = useState<number>(0);
+  const [voiceSensitivity, setVoiceSensitivity] = useState<number>(14);
 
+  // AI Bot speech listener
   useEffect(() => {
     const unsub = subscribeBotSpeaking((botName, isSpeaking) => {
       setActiveSpeakingBots(prev => {
@@ -79,66 +186,71 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     return () => unsub();
   }, []);
 
-  // References
+  // WebRTC & Audio references
   const localStreamRef = useRef<MediaStream | null>(null);
   const peerConnectionsRef = useRef<Record<string, RTCPeerConnection>>({});
-  const remoteAudioElementsRef = useRef<Record<string, HTMLAudioElement>>({});
+  const pendingIceCandidatesRef = useRef<Record<string, RTCIceCandidateInit[]>>({});
+  const sessionStartTimeRef = useRef<number>(Date.now());
   const audioContextRef = useRef<AudioContext | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animationFrameRef = useRef<number | null>(null);
   const lastSpeakingUpdateRef = useRef<number>(0);
+  const lastSpeakingStateRef = useRef<boolean>(false);
+  const prevPeerIdsRef = useRef<Set<string>>(new Set());
+
   const isMutedRef = useRef(isMuted);
   const isDeafenedRef = useRef(isDeafened);
   const isPushToTalkRef = useRef(isPushToTalk);
   const isPushToTalkActiveRef = useRef(isPushToTalkActive);
+  const voiceSensitivityRef = useRef(voiceSensitivity);
 
   isMutedRef.current = isMuted;
   isDeafenedRef.current = isDeafened;
   isPushToTalkRef.current = isPushToTalk;
   isPushToTalkActiveRef.current = isPushToTalkActive;
+  voiceSensitivityRef.current = voiceSensitivity;
+
+  // Flush queued ICE candidates after setRemoteDescription
+  const flushPendingIceCandidates = async (remotePeerId: string, pc: RTCPeerConnection) => {
+    const queue = pendingIceCandidatesRef.current[remotePeerId] || [];
+    if (queue.length === 0) return;
+    delete pendingIceCandidatesRef.current[remotePeerId];
+
+    for (const candidateInit of queue) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
+      } catch (err) {
+        console.warn(`Error adding queued ICE candidate for ${remotePeerId}:`, err);
+      }
+    }
+  };
 
   // Cleanup WebRTC and Audio
   const cleanupVoice = useCallback(async () => {
-    // Cancel animation frame
     if (animationFrameRef.current) {
       cancelAnimationFrame(animationFrameRef.current);
       animationFrameRef.current = null;
     }
 
-    // Stop local audio tracks
     if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(track => track.stop());
+      localStreamRef.current.getTracks().forEach(track => {
+        try { track.stop(); } catch (e) {}
+      });
       localStreamRef.current = null;
     }
 
-    // Close and delete peer connections
-    Object.keys(peerConnectionsRef.current).forEach(peerId => {
-      try {
-        peerConnectionsRef.current[peerId].close();
-      } catch (e) {}
+    Object.values(peerConnectionsRef.current).forEach((pc) => {
+      try { (pc as RTCPeerConnection).close(); } catch (e) {}
     });
     peerConnectionsRef.current = {};
+    pendingIceCandidatesRef.current = {};
+    setRemoteStreams({});
 
-    // Remove remote audio elements
-    Object.keys(remoteAudioElementsRef.current).forEach(peerId => {
-      try {
-        const audio = remoteAudioElementsRef.current[peerId];
-        audio.pause();
-        audio.srcObject = null;
-        audio.remove();
-      } catch (e) {}
-    });
-    remoteAudioElementsRef.current = {};
-
-    // Close AudioContext
     if (audioContextRef.current && audioContextRef.current.state !== 'closed') {
-      try {
-        audioContextRef.current.close();
-      } catch (e) {}
+      try { audioContextRef.current.close(); } catch (e) {}
       audioContextRef.current = null;
     }
 
-    // Delete Firestore peer doc
     try {
       await deleteDoc(doc(db, 'rooms', roomId, 'voicePeers', user.uid));
     } catch (e) {}
@@ -146,7 +258,70 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     setIsConnected(false);
     setIsConnecting(false);
     setIsSpeakingLocally(false);
-    setSpeakingPeers({});
+    setRemoteSpeakingMap({});
+    setConnectionStatusText('');
+  }, [roomId, user.uid]);
+
+  // Create & configure Peer Connection for a specific peer
+  const getOrCreatePeerConnection = useCallback((remotePeerId: string): RTCPeerConnection => {
+    const existingPc = peerConnectionsRef.current[remotePeerId];
+    if (existingPc && existingPc.connectionState !== 'closed' && existingPc.connectionState !== 'failed') {
+      return existingPc;
+    }
+
+    if (existingPc) {
+      try { existingPc.close(); } catch (e) {}
+    }
+
+    const pc = new RTCPeerConnection(ICE_SERVERS);
+    peerConnectionsRef.current[remotePeerId] = pc;
+
+    // Attach local audio tracks
+    if (localStreamRef.current) {
+      localStreamRef.current.getAudioTracks().forEach(track => {
+        pc.addTrack(track, localStreamRef.current!);
+      });
+    }
+
+    // ICE Candidate generation -> send to Firestore
+    pc.onicecandidate = (event) => {
+      if (event.candidate) {
+        addDoc(collection(db, 'rooms', roomId, 'voiceSignals'), {
+          senderId: user.uid,
+          targetId: remotePeerId,
+          type: 'ice-candidate',
+          data: JSON.stringify(event.candidate.toJSON()),
+          timestamp: serverTimestamp(),
+          createdAtEpoch: Date.now()
+        }).catch(err => console.warn('ICE candidate send error:', err));
+      }
+    };
+
+    // Remote Track received -> save stream to state
+    pc.ontrack = (event) => {
+      if (event.streams && event.streams[0]) {
+        const stream = event.streams[0];
+        setRemoteStreams(prev => ({ ...prev, [remotePeerId]: stream }));
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
+        console.warn(`ICE connection state for ${remotePeerId}: ${pc.iceConnectionState}`);
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+        setRemoteStreams(prev => {
+          const next = { ...prev };
+          delete next[remotePeerId];
+          return next;
+        });
+      }
+    };
+
+    return pc;
   }, [roomId, user.uid]);
 
   // Connect to Voice Channel
@@ -154,35 +329,52 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     if (isConnected || isConnecting) return;
     setIsConnecting(true);
     setMicPermissionError(null);
+    setConnectionStatusText('Mikrofon başlatılıyor...');
+    sessionStartTimeRef.current = Date.now();
 
     try {
-      // 1. Get user media
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true
-        },
-        video: false
-      });
+      // 1. Get user media with fallback
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            channelCount: 1,
+            sampleRate: 48000
+          },
+          video: false
+        });
+      } catch (advancedErr) {
+        console.warn('Advanced audio constraints failed, trying basic audio: true', advancedErr);
+        stream = await navigator.mediaDevices.getUserMedia({
+          audio: true,
+          video: false
+        });
+      }
 
       localStreamRef.current = stream;
 
-      // Handle initial mute state
+      // Initial track enabled state
       const audioTrack = stream.getAudioTracks()[0];
       if (audioTrack) {
         audioTrack.enabled = !isMuted && !isPushToTalk;
       }
 
-      // 2. Setup Local Audio Analyzer for speaking indicator
+      // 2. Local Audio Analyzer for speaking detection & sync
       try {
         const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
         if (AudioCtx) {
           const ctx = new AudioCtx();
           audioContextRef.current = ctx;
+          if (ctx.state === 'suspended') {
+            ctx.resume().catch(() => {});
+          }
+
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
-          analyser.fftSize = 512;
+          analyser.fftSize = 256;
           analyser.smoothingTimeConstant = 0.4;
           source.connect(analyser);
           analyserRef.current = analyser;
@@ -196,16 +388,30 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
               sum += dataArray[i];
             }
             const average = sum / dataArray.length;
-            const speaking = average > 18 && (audioTrack ? audioTrack.enabled : false);
+            setLocalMicLevel(Math.min(100, Math.round((average / 128) * 100)));
+            const threshold = voiceSensitivityRef.current || 14;
+            const isTrackEnabled = audioTrack ? audioTrack.enabled : false;
+            const speaking = average > threshold && isTrackEnabled;
 
             setIsSpeakingLocally(speaking);
+
+            // Cost Optimization: Update Firestore ONLY when state actually changes (speaking vs not speaking)
+            // and enforce at least 1500ms between transitions to prevent quota exhaustion
+            const now = Date.now();
+            if (lastSpeakingStateRef.current !== speaking && (now - lastSpeakingUpdateRef.current > 1200)) {
+              lastSpeakingUpdateRef.current = now;
+              lastSpeakingStateRef.current = speaking;
+              setDoc(doc(db, 'rooms', roomId, 'voicePeers', user.uid), {
+                isSpeaking: speaking
+              }, { merge: true }).catch(() => {});
+            }
 
             animationFrameRef.current = requestAnimationFrame(checkVolume);
           };
           checkVolume();
         }
       } catch (audioErr) {
-        console.warn('AudioContext analyzer setup failed', audioErr);
+        console.warn('AudioContext analyzer setup error:', audioErr);
       }
 
       // 3. Register in Firestore voicePeers
@@ -216,19 +422,22 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
         isMuted: isMuted || isPushToTalk,
         isDeafened: isDeafened,
         isSpeaking: false,
-        joinedAt: serverTimestamp()
+        joinedAt: serverTimestamp(),
+        connectedEpoch: Date.now()
       });
 
       setIsConnected(true);
       setIsConnecting(false);
+      setConnectionStatusText('');
       soundEffects.playVoiceConnected();
-      globalAnnounce('Sesli sohbete bağlandınız.', 'polite');
+      globalAnnounce('Sesli sohbete bağlandınız. Tüm oyuncuların sesini eş zamanlı duyabilirsiniz.', 'polite');
     } catch (err: any) {
       console.error('Error joining voice chat:', err);
       setIsConnecting(false);
       setIsConnected(false);
+      setConnectionStatusText('');
       const errMsg = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError'
-        ? 'Mikrofon izni verilmedi. Lütfen uygulama veya cihaz ayarlarından mikrofon iznine izin verip Tekrar Dene butonuna basın.'
+        ? 'Mikrofon izni verilmedi. Lütfen uygulama veya tarayıcı ayarlarından mikrofona izin verip "Tekrar Dene"ye basın.'
         : 'Mikrofon başlatılamadı: ' + (err.message || 'Bilinmeyen hata');
       setMicPermissionError(errMsg);
       globalAnnounce(errMsg, 'assertive');
@@ -240,6 +449,49 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     soundEffects.playVoiceDisconnected();
     globalAnnounce('Sesli sohbetten ayrıldınız.', 'polite');
     await cleanupVoice();
+  };
+
+  // Re-sync all peer connections
+  const refreshVoiceConnections = async () => {
+    if (!isConnected || !localStreamRef.current) return;
+    globalAnnounce('Ses bağlantıları yenileniyor...', 'polite');
+
+    // Close all current peer connections and renegotiate with all peers
+    Object.values(peerConnectionsRef.current).forEach((pc) => {
+      try { (pc as RTCPeerConnection).close(); } catch (e) {}
+    });
+    peerConnectionsRef.current = {};
+    pendingIceCandidatesRef.current = {};
+    setRemoteStreams({});
+
+    // Re-offer to all peers where current user is the initiator
+    voicePeers.forEach(async (peer) => {
+      if (!peer.userId || peer.userId === user.uid) return;
+      if (user.uid > peer.userId) {
+        const pc = getOrCreatePeerConnection(peer.userId);
+        try {
+          const offer = await pc.createOffer({
+            offerToReceiveAudio: true,
+            offerToReceiveVideo: false
+          });
+          await pc.setLocalDescription(offer);
+
+          await addDoc(collection(db, 'rooms', roomId, 'voiceSignals'), {
+            senderId: user.uid,
+            targetId: peer.userId,
+            type: 'offer',
+            data: JSON.stringify(offer),
+            timestamp: serverTimestamp(),
+            createdAtEpoch: Date.now()
+          });
+        } catch (e) {
+          console.error('Error refreshing offer for peer:', peer.userId, e);
+        }
+      }
+    });
+
+    soundEffects.playTone(550, 'sine', 0.1, 0.2);
+    globalAnnounce('Ses bağlantıları tazelendi.', 'polite');
   };
 
   // Toggle Mute
@@ -265,7 +517,8 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
 
     try {
       await setDoc(doc(db, 'rooms', roomId, 'voicePeers', user.uid), {
-        isMuted: nextMuted
+        isMuted: nextMuted,
+        isSpeaking: false
       }, { merge: true });
     } catch (e) {}
   };
@@ -276,13 +529,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     const nextDeafened = !isDeafened;
     setIsDeafened(nextDeafened);
 
-    // Mute or unmute all remote audio elements
-    Object.values(remoteAudioElementsRef.current).forEach((audio: HTMLAudioElement) => {
-      audio.muted = nextDeafened;
-    });
-
     if (nextDeafened) {
-      // Also auto-mute mic when deafened
       if (!isMuted) {
         setIsMuted(true);
         if (localStreamRef.current) {
@@ -300,12 +547,13 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     try {
       await setDoc(doc(db, 'rooms', roomId, 'voicePeers', user.uid), {
         isDeafened: nextDeafened,
-        isMuted: nextDeafened ? true : isMuted
+        isMuted: nextDeafened ? true : isMuted,
+        isSpeaking: false
       }, { merge: true });
     } catch (e) {}
   };
 
-  // Push to talk start/end handlers
+  // Push to talk handlers
   const handlePushToTalkStart = () => {
     if (!isConnected || !isPushToTalk || isDeafened) return;
     setIsPushToTalkActive(true);
@@ -329,7 +577,6 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
   // Keyboard Shortcuts (M for Mic, D for Deafen, Space / T for Push-to-Talk)
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
-      // Ignore if user is currently typing in an input, textarea or contenteditable
       const target = e.target as HTMLElement;
       if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)) {
         return;
@@ -371,76 +618,19 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     };
   }, [isConnected, isMuted, isDeafened, isPushToTalk]);
 
-  // WebRTC Mesh Signaling: Setup Peer Connection for a remote peer
-  const createPeerConnection = useCallback((remotePeerId: string) => {
-    if (peerConnectionsRef.current[remotePeerId]) {
-      return peerConnectionsRef.current[remotePeerId];
-    }
-
-    const pc = new RTCPeerConnection(ICE_SERVERS);
-    peerConnectionsRef.current[remotePeerId] = pc;
-
-    // Add local stream tracks to this peer connection
-    if (localStreamRef.current) {
-      localStreamRef.current.getTracks().forEach(track => {
-        pc.addTrack(track, localStreamRef.current!);
-      });
-    }
-
-    // ICE Candidate handler: send candidates to Firestore
-    pc.onicecandidate = (event) => {
-      if (event.candidate) {
-        addDoc(collection(db, 'rooms', roomId, 'voiceSignals'), {
-          senderId: user.uid,
-          targetId: remotePeerId,
-          type: 'ice-candidate',
-          data: JSON.stringify(event.candidate.toJSON()),
-          timestamp: serverTimestamp()
-        }).catch(err => console.warn('ICE candidate write error:', err));
-      }
-    };
-
-    // Remote Track handler
-    pc.ontrack = (event) => {
-      let audio = remoteAudioElementsRef.current[remotePeerId];
-      if (!audio) {
-        audio = new Audio();
-        audio.autoplay = true;
-        (audio as any).playsInline = true;
-        remoteAudioElementsRef.current[remotePeerId] = audio;
-      }
-      audio.srcObject = event.streams[0];
-      const vol = (playerVolumes[remotePeerId] ?? 100) / 100;
-      audio.volume = playerMutedLocally[remotePeerId] ? 0 : Math.min(1, vol);
-      audio.muted = isDeafenedRef.current || !!playerMutedLocally[remotePeerId];
-      audio.play().catch(e => console.warn('Audio auto-play caught:', e));
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
-        if (remoteAudioElementsRef.current[remotePeerId]) {
-          remoteAudioElementsRef.current[remotePeerId].pause();
-          remoteAudioElementsRef.current[remotePeerId].remove();
-          delete remoteAudioElementsRef.current[remotePeerId];
-        }
-      }
-    };
-
-    return pc;
-  }, [roomId, user.uid, playerVolumes, playerMutedLocally]);
-
   // Listen to active voicePeers in room
   useEffect(() => {
     if (!roomId) return;
     const q = collection(db, 'rooms', roomId, 'voicePeers');
     const unsubscribe = onSnapshot(q, (snapshot) => {
       const peerMap = new Map<string, VoicePeer>();
-      const speakingMap: Record<string, boolean> = {};
+      const currentPeerIds = new Set<string>();
 
       snapshot.forEach(docSnap => {
         const data = docSnap.data() as Partial<VoicePeer>;
         const uid = data.userId || docSnap.id;
         if (uid) {
+          currentPeerIds.add(uid);
           peerMap.set(uid, {
             userId: uid,
             displayName: data.displayName || 'Oyuncu',
@@ -450,26 +640,50 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
             isSpeaking: !!data.isSpeaking,
             joinedAt: data.joinedAt
           });
-          if (data.isSpeaking) {
-            speakingMap[uid] = true;
-          }
         }
       });
 
       const peers = Array.from(peerMap.values());
       setVoicePeers(peers);
-      setSpeakingPeers(speakingMap);
 
-      // If we are connected, connect to any peer who is in the room
+      // Announce joins/leaves for screen readers
+      if (prevPeerIdsRef.current.size > 0 && isConnected) {
+        currentPeerIds.forEach(id => {
+          if (!prevPeerIdsRef.current.has(id) && id !== user.uid) {
+            const joinedPeer = peerMap.get(id);
+            if (joinedPeer) {
+              globalAnnounce(`${joinedPeer.displayName} sesli sohbete katıldı.`, 'polite');
+            }
+          }
+        });
+        prevPeerIdsRef.current.forEach(id => {
+          if (!currentPeerIds.has(id) && id !== user.uid) {
+            globalAnnounce('Bir oyuncu sesli sohbetten ayrıldı.', 'polite');
+            // Clean up peer connection for disconnected peer
+            if (peerConnectionsRef.current[id]) {
+              try { peerConnectionsRef.current[id].close(); } catch (e) {}
+              delete peerConnectionsRef.current[id];
+            }
+            setRemoteStreams(prev => {
+              const next = { ...prev };
+              delete next[id];
+              return next;
+            });
+          }
+        });
+      }
+      prevPeerIdsRef.current = currentPeerIds;
+
+      // If we are connected, initiate WebRTC connection with peers
       if (isConnected && localStreamRef.current) {
         peers.forEach(async (peer) => {
           if (!peer.userId || peer.userId === user.uid) return;
 
-          // Deterministic initiator: The peer with the lexicographically higher UID initiates offer
+          // Deterministic Initiator: The peer with lexicographically higher UID initiates offer
           if (user.uid > peer.userId) {
             let pc = peerConnectionsRef.current[peer.userId];
-            if (!pc) {
-              pc = createPeerConnection(peer.userId);
+            if (!pc || pc.connectionState === 'closed' || pc.connectionState === 'failed') {
+              pc = getOrCreatePeerConnection(peer.userId);
               try {
                 const offer = await pc.createOffer({
                   offerToReceiveAudio: true,
@@ -482,7 +696,8 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                   targetId: peer.userId,
                   type: 'offer',
                   data: JSON.stringify(offer),
-                  timestamp: serverTimestamp()
+                  timestamp: serverTimestamp(),
+                  createdAtEpoch: Date.now()
                 });
               } catch (e) {
                 console.error('Error creating offer for peer:', peer.userId, e);
@@ -494,7 +709,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     });
 
     return () => unsubscribe();
-  }, [roomId, isConnected, user.uid, createPeerConnection]);
+  }, [roomId, isConnected, user.uid, getOrCreatePeerConnection]);
 
   // Listen to incoming voice signals targeted to current user
   useEffect(() => {
@@ -508,13 +723,24 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     const unsubscribe = onSnapshot(q, (snapshot) => {
       snapshot.docChanges().forEach(async (change) => {
         if (change.type === 'added') {
-          const signal = { id: change.doc.id, ...change.doc.data() } as VoiceSignal;
-          const pc = createPeerConnection(signal.senderId);
+          const signal = { id: change.doc.id, ...change.doc.data() } as VoiceSignal & { createdAtEpoch?: number };
+          
+          // Filter out old signals from previous sessions (older than session start - 5s)
+          if (signal.createdAtEpoch && signal.createdAtEpoch < sessionStartTimeRef.current - 5000) {
+            deleteDoc(change.doc.ref).catch(() => {});
+            return;
+          }
+
+          const pc = getOrCreatePeerConnection(signal.senderId);
 
           try {
             if (signal.type === 'offer') {
               const offerDesc: RTCSessionDescriptionInit = JSON.parse(signal.data);
               await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
+
+              // Flush any ICE candidates that arrived before offer description
+              await flushPendingIceCandidates(signal.senderId, pc);
+
               const answer = await pc.createAnswer();
               await pc.setLocalDescription(answer);
 
@@ -523,46 +749,54 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                 targetId: signal.senderId,
                 type: 'answer',
                 data: JSON.stringify(answer),
-                timestamp: serverTimestamp()
+                timestamp: serverTimestamp(),
+                createdAtEpoch: Date.now()
               });
             } else if (signal.type === 'answer') {
               const answerDesc: RTCSessionDescriptionInit = JSON.parse(signal.data);
               if (pc.signalingState === 'have-local-offer') {
                 await pc.setRemoteDescription(new RTCSessionDescription(answerDesc));
+                // Flush any ICE candidates that arrived before answer description
+                await flushPendingIceCandidates(signal.senderId, pc);
               }
             } else if (signal.type === 'ice-candidate') {
               const candidateInit: RTCIceCandidateInit = JSON.parse(signal.data);
-              await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
+              if (pc.remoteDescription && pc.remoteDescription.type) {
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
+                } catch (candErr) {
+                  console.warn('Direct addIceCandidate failed:', candErr);
+                }
+              } else {
+                // Buffer candidate until remote description is set
+                if (!pendingIceCandidatesRef.current[signal.senderId]) {
+                  pendingIceCandidatesRef.current[signal.senderId] = [];
+                }
+                pendingIceCandidatesRef.current[signal.senderId].push(candidateInit);
+              }
             }
 
-            // Delete signal doc once processed to keep collection lightweight
+            // Clean up processed signal document
             deleteDoc(change.doc.ref).catch(() => {});
           } catch (err) {
             console.warn('Error handling voice signal:', err);
+            deleteDoc(change.doc.ref).catch(() => {});
           }
         }
       });
     });
 
     return () => unsubscribe();
-  }, [isConnected, roomId, user.uid, createPeerConnection]);
+  }, [isConnected, roomId, user.uid, getOrCreatePeerConnection]);
 
   // Adjust volume or local mute for a specific peer
   const handlePlayerVolumeChange = (peerId: string, volumePercent: number) => {
     setPlayerVolumes(prev => ({ ...prev, [peerId]: volumePercent }));
-    const audio = remoteAudioElementsRef.current[peerId];
-    if (audio) {
-      audio.volume = playerMutedLocally[peerId] ? 0 : Math.min(1, volumePercent / 100);
-    }
   };
 
   const togglePlayerLocalMute = (peerId: string, peerName: string) => {
     const isNowMuted = !playerMutedLocally[peerId];
     setPlayerMutedLocally(prev => ({ ...prev, [peerId]: isNowMuted }));
-    const audio = remoteAudioElementsRef.current[peerId];
-    if (audio) {
-      audio.muted = isNowMuted || isDeafened;
-    }
     if (isNowMuted) {
       globalAnnounce(`${peerName} senin için susturuldu.`, 'polite');
     } else {
@@ -570,7 +804,14 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     }
   };
 
-  // Cleanup on unmount or room leave
+  const handleRemoteSpeakingChange = useCallback((peerId: string, isSpeaking: boolean) => {
+    setRemoteSpeakingMap(prev => {
+      if (prev[peerId] === isSpeaking) return prev;
+      return { ...prev, [peerId]: isSpeaking };
+    });
+  }, []);
+
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       cleanupVoice();
@@ -587,6 +828,21 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       role="region"
       aria-label="Sesli Sohbet Masası"
     >
+      {/* Hidden DOM Remote Audio Players for each connected peer */}
+      <div className="hidden" aria-hidden="true">
+        {Object.entries(remoteStreams).map(([peerId, stream]) => (
+          <RemoteAudioPlayer
+            key={peerId}
+            peerId={peerId}
+            stream={stream}
+            volume={playerVolumes[peerId] ?? 100}
+            isLocallyMuted={!!playerMutedLocally[peerId]}
+            isDeafened={isDeafened}
+            onSpeakingChange={handleRemoteSpeakingChange}
+          />
+        ))}
+      </div>
+
       <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-3">
         {/* Left: Connection Status & Quick Info */}
         <div className="flex items-center gap-3">
@@ -599,44 +855,45 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                   Sesli Sohbet Aktif ({totalInChannel} kişi)
                 </span>
               ) : isConnecting ? (
-                <span className="text-amber-300">Bağlanıyor...</span>
+                <span className="text-amber-300">{connectionStatusText || 'Bağlanıyor...'}</span>
               ) : (
                 <span className="text-slate-300">Sesli Sohbet (Masa: {roomName})</span>
               )}
             </span>
           </div>
 
-          {/* Speaking indicator avatars */}
+          {/* Speaking indicator badges */}
           {isConnected && (
             <div className="hidden sm:flex items-center gap-1.5 pl-2 border-l border-slate-700">
               {/* Local Speaking */}
               {isSpeakingLocally && !isMuted && (
-                <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1">
+                <span className="px-2 py-0.5 rounded-full text-xs bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 flex items-center gap-1 font-medium">
                   <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping" />
                   Sen konuşuyorsun
                 </span>
               )}
-              {/* Remote Speaking */}
-              {voicePeers.filter(p => p.userId && p.userId !== user.uid && p.isSpeaking).map((p, idx) => (
-                <span key={p.userId || `speaking-${idx}`} className="px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 flex items-center gap-1">
+              {/* Remote Speaking (Audio analysis or Firestore state) */}
+              {voicePeers.filter(p => p.userId && p.userId !== user.uid && (p.isSpeaking || remoteSpeakingMap[p.userId])).map((p, idx) => (
+                <span key={p.userId || `speaking-${idx}`} className="px-2 py-0.5 rounded-full text-xs bg-indigo-500/20 text-indigo-300 border border-indigo-500/40 flex items-center gap-1 font-medium">
                   <span className="w-1.5 h-1.5 rounded-full bg-indigo-400 animate-pulse" />
-                  {p.displayName}
+                  {p.displayName} konuşuyor
                 </span>
               ))}
               {/* AI Bot Speaking */}
               {activeSpeakingBots.map((botName) => (
-                <span key={`bot-speaking-${botName}`} className="px-2 py-0.5 rounded-full text-xs bg-violet-500/20 text-violet-300 border border-violet-500/40 flex items-center gap-1 animate-pulse">
+                <span key={`bot-speaking-${botName}`} className="px-2 py-0.5 rounded-full text-xs bg-violet-500/20 text-violet-300 border border-violet-500/40 flex items-center gap-1 animate-pulse font-medium">
                   <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-ping" />
                   🤖 {botName} konuşuyor
                 </span>
               ))}
             </div>
           )}
+
           {/* Even if user not connected to voice, show speaking bots */}
           {!isConnected && activeSpeakingBots.length > 0 && (
             <div className="hidden sm:flex items-center gap-1.5 pl-2 border-l border-slate-700">
               {activeSpeakingBots.map((botName) => (
-                <span key={`bot-solo-speaking-${botName}`} className="px-2 py-0.5 rounded-full text-xs bg-violet-500/20 text-violet-300 border border-violet-500/40 flex items-center gap-1 animate-pulse">
+                <span key={`bot-solo-speaking-${botName}`} className="px-2 py-0.5 rounded-full text-xs bg-violet-500/20 text-violet-300 border border-violet-500/40 flex items-center gap-1 animate-pulse font-medium">
                   <span className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-ping" />
                   🤖 {botName} konuşuyor
                 </span>
@@ -680,7 +937,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                 <span className="hidden xs:inline">{isMuted ? 'Sessiz (M)' : 'Mikrofon Açık (M)'}</span>
               </button>
 
-              {/* Push To Talk Button (If PTT mode active) */}
+              {/* Push To Talk Button */}
               {isPushToTalk && (
                 <button
                   id="btn-push-to-talk"
@@ -715,6 +972,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
               >
                 {isDeafened ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Headphones className="w-4 h-4" />}
                 <span className="hidden md:inline">{isDeafened ? 'Sağır (D)' : 'Kulaklık (D)'}</span>
+              </button>
+
+              {/* Quick Refresh Connection */}
+              <button
+                id="btn-refresh-voice"
+                onClick={refreshVoiceConnections}
+                className="p-1.5 rounded-lg text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 border border-slate-700 transition"
+                title="Ses Bağlantılarını Yenile (Eğer birinin sesini duyamıyorsan tıkla)"
+                aria-label="Ses Bağlantılarını Yenile"
+              >
+                <RefreshCw className="w-4 h-4 text-indigo-400" />
               </button>
 
               {/* Peers List Toggle */}
@@ -759,7 +1027,10 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       {/* Permission Error Message */}
       {micPermissionError && (
         <div className="mt-2 p-2.5 bg-rose-500/20 border border-rose-500/40 rounded-xl text-xs text-rose-300 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
-          <span>{micPermissionError}</span>
+          <div className="flex items-center gap-2">
+            <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+            <span>{micPermissionError}</span>
+          </div>
           <div className="flex items-center gap-2 self-end sm:self-auto">
             <button 
               onClick={joinVoiceChannel}
@@ -786,9 +1057,19 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
             exit={{ opacity: 0, height: 0 }}
             className="mt-3 pt-3 border-t border-slate-800 max-w-7xl mx-auto"
           >
-            <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider mb-2">
-              Sesteki Oyuncular ({voicePeers.length})
-            </h4>
+            <div className="flex items-center justify-between mb-2">
+              <h4 className="text-xs font-semibold text-slate-400 uppercase tracking-wider">
+                Sesteki Oyuncular ({voicePeers.length})
+              </h4>
+              <button
+                onClick={refreshVoiceConnections}
+                className="text-[11px] text-indigo-400 hover:text-indigo-300 flex items-center gap-1 px-2 py-0.5 rounded bg-indigo-950/40 border border-indigo-800/40"
+                title="Tüm oyuncularla ses köprüsünü yeniden başlatır"
+              >
+                <RefreshCw className="w-3 h-3" />
+                <span>Sesleri Yenile</span>
+              </button>
+            </div>
 
             {voicePeers.length === 1 ? (
               <p className="text-xs text-slate-400 py-1">
@@ -801,12 +1082,14 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                   const isSelf = peer.userId === user.uid;
                   const currentVol = playerVolumes[peer.userId] ?? 100;
                   const isLocallyMuted = !!playerMutedLocally[peer.userId];
+                  const isPeerSpeaking = peer.isSpeaking || !!remoteSpeakingMap[peer.userId];
+                  const isStreamConnected = isSelf || !!remoteStreams[peer.userId];
 
                   return (
                     <div 
                       key={peerKey}
                       className={`p-2 rounded-lg border text-xs flex flex-col gap-1.5 transition ${
-                        peer.isSpeaking 
+                        isPeerSpeaking 
                           ? 'bg-emerald-950/40 border-emerald-500/50 shadow-sm' 
                           : 'bg-slate-800/80 border-slate-700'
                       }`}
@@ -821,13 +1104,20 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                                 {(peer.displayName || 'O').charAt(0).toUpperCase()}
                               </div>
                             )}
-                            {peer.isSpeaking && (
+                            {isPeerSpeaking && (
                               <span className="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-emerald-400 ring-2 ring-slate-900 animate-ping" />
                             )}
                           </div>
-                          <span className="font-medium text-slate-200 truncate max-w-[110px]">
-                            {peer.displayName || 'Oyuncu'} {isSelf && '(Sen)'}
-                          </span>
+                          <div className="flex flex-col">
+                            <span className="font-medium text-slate-200 truncate max-w-[110px]">
+                              {peer.displayName || 'Oyuncu'} {isSelf && '(Sen)'}
+                            </span>
+                            {!isSelf && (
+                              <span className={`text-[10px] ${isStreamConnected ? 'text-emerald-400' : 'text-amber-400'}`}>
+                                {isStreamConnected ? 'Bağlı' : 'Bağlanıyor...'}
+                              </span>
+                            )}
+                          </div>
                         </div>
 
                         <div className="flex items-center gap-1">
@@ -849,7 +1139,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                         </div>
                       </div>
 
-                      {/* Volume Slider (for others) */}
+                      {/* Volume Slider */}
                       {!isSelf && !isLocallyMuted && (
                         <div className="flex items-center gap-2 mt-0.5">
                           <Volume1 className="w-3 h-3 text-slate-400 shrink-0" />
@@ -875,7 +1165,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
         )}
       </AnimatePresence>
 
-      {/* Dropdown: Voice Settings Modal / Drawer */}
+      {/* Dropdown: Voice Settings */}
       <AnimatePresence>
         {isConnected && showSettings && (
           <motion.div
@@ -931,6 +1221,50 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                   </span>
                 </label>
               </div>
+
+              {/* Live Mic Level & Sensitivity Slider */}
+              <div className="pt-2 border-t border-slate-700/50 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="text-slate-300 font-medium">Canlı Mikrofon Seviyesi</span>
+                  <span className={`font-mono ${isSpeakingLocally ? 'text-emerald-400 font-bold' : 'text-slate-400'}`}>
+                    {localMicLevel}% {isSpeakingLocally && '(Aktif)'}
+                  </span>
+                </div>
+                <div className="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-700">
+                  <div 
+                    className={`h-full transition-all duration-75 ${
+                      isSpeakingLocally ? 'bg-emerald-500' : 'bg-indigo-500'
+                    }`}
+                    style={{ width: `${Math.min(100, localMicLevel * 1.8)}%` }}
+                  />
+                </div>
+
+                <div className="flex items-center justify-between text-[11px] pt-1">
+                  <span className="text-slate-300">Konuşma Hassasiyeti (Eşik):</span>
+                  <span className="text-indigo-300 font-mono">{voiceSensitivity}</span>
+                </div>
+                <input
+                  type="range"
+                  min="5"
+                  max="40"
+                  step="1"
+                  value={voiceSensitivity}
+                  onChange={(e) => setVoiceSensitivity(Number(e.target.value))}
+                  className="w-full h-1 bg-slate-700 rounded-lg appearance-none cursor-pointer accent-indigo-500"
+                  aria-label="Mikrofon konuşma hassasiyeti eşiği"
+                />
+              </div>
+
+              <div className="pt-2 border-t border-slate-700/50 flex justify-between items-center">
+                <span className="text-slate-300">Sesleri Tazelemek İçin:</span>
+                <button
+                  onClick={refreshVoiceConnections}
+                  className="px-2.5 py-1 bg-indigo-600 hover:bg-indigo-500 text-white rounded font-medium transition active:scale-95 flex items-center gap-1"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  <span>Sesi Yenile</span>
+                </button>
+              </div>
             </div>
 
             <div className="bg-slate-800/80 p-3 rounded-lg border border-slate-700 space-y-2">
@@ -958,3 +1292,4 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
 };
 
 export default VoiceChatBar;
+

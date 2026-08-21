@@ -20,6 +20,8 @@ import { announce, speak } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface TwentyOneGameProps {
   room: Room;
@@ -998,10 +1000,10 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
 
               {/* Dealer Cards */}
               <div className="flex items-center justify-center gap-3 min-h-[110px] p-2 bg-black/30 rounded-2xl border border-white/5 overflow-x-auto">
-                {gameState.dealerHand.length === 0 ? (
+                {(gameState.dealerHand || []).length === 0 ? (
                   <span className="text-xs text-neutral-500 italic">Kartlar bekleniyor...</span>
                 ) : (
-                  gameState.dealerHand.map((card, idx) => (
+                  (gameState.dealerHand || []).map((card, idx) => (
                     <motion.div
                       key={card.id || idx}
                       initial={{ scale: 0.8, y: -20, opacity: 0 }}
@@ -1266,10 +1268,10 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
 
                       {/* Cards Display */}
                       <div className="flex items-center gap-2 overflow-x-auto p-2 bg-black/30 rounded-2xl border border-white/5 min-h-[95px]">
-                        {player.hand.length === 0 ? (
+                        {(player.hand || []).length === 0 ? (
                           <span className="text-xs text-neutral-500 italic p-2">Henüz kart yok</span>
                         ) : (
-                          player.hand.map((card, cIdx) => (
+                          (player.hand || []).map((card, cIdx) => (
                             <motion.div
                               key={card.id || cIdx}
                               initial={{ scale: 0.8, y: 15, opacity: 0 }}
@@ -1458,6 +1460,94 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
           </div>
         )}
       </AnimatePresence>
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="21 Blackjack"
+        isMyTurn={isMyTurn || (gameState?.phase === 'betting' && myPlayer?.status === 'betting')}
+        turnNotice={
+          gameState?.phase === 'betting'
+            ? '🪙 Bahis Koyma Evresi'
+            : isMyTurn
+            ? '⭐ Senin Sıran: Kart Çek veya Dur'
+            : gameState?.phase === 'dealer_turn'
+            ? '🤵 Kasa Oynuyor...'
+            : 'Sıra Bekleniyor'
+        }
+        customStatus={
+          myPlayer?.hand && myPlayer.hand.length > 0 ? (
+            <span>
+              Puanınız: {myPlayer.score} (Bahis: {myPlayer.currentBet || 0} 🪙)
+            </span>
+          ) : undefined
+        }
+        onReadState={() => {
+          if (myPlayer) {
+            const handStr = myPlayer.hand.map(c => `${c.name} (${c.score})`).join(', ');
+            speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam puanınız: ${myPlayer.score}. Çipleriniz: ${myPlayer.chips}.`, true);
+          }
+        }}
+        primaryAction={
+          gameState?.phase === 'betting' && myPlayer?.status === 'betting'
+            ? {
+                label: `Bahsi Onayla (${selectedBet} 🪙)`,
+                onClick: confirmBet,
+                variant: 'success'
+              }
+            : isMyTurn
+            ? {
+                label: 'Kart Çek (Hit)',
+                onClick: handleHit,
+                variant: 'primary'
+              }
+            : gameState?.phase === 'round_end' && isHost
+            ? {
+                label: 'Yeni El Başlat',
+                onClick: handleNextRound,
+                variant: 'success'
+              }
+            : undefined
+        }
+        secondaryActions={
+          isMyTurn
+            ? [
+                {
+                  id: 'stand-btn',
+                  label: 'Kal (Stand)',
+                  onClick: handleStand
+                },
+                {
+                  id: 'double-btn',
+                  label: 'İkiye Katla',
+                  onClick: handleDoubleDown
+                }
+              ]
+            : [
+                {
+                  id: 'read-dealer',
+                  label: 'Kasa',
+                  onClick: () => {
+                    if (gameState?.dealerHand) {
+                      const visible = gameState.dealerStatus === 'hidden'
+                        ? `${gameState.dealerHand[0]?.name || 'Gizli'} ve 1 Kapalı Kart`
+                        : gameState.dealerHand.map(c => c.name).join(', ');
+                      speakOrAnnounce(`Kasanın eli: ${visible}. Toplam: ${gameState.dealerScore || 'Gizli'}.`, true);
+                    }
+                  }
+                },
+                {
+                  id: 'read-my-hand',
+                  label: 'Elimi Oku',
+                  onClick: () => {
+                    if (myPlayer) {
+                      const handStr = myPlayer.hand.map(c => `${c.name} (${c.score})`).join(', ');
+                      speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam: ${myPlayer.score} puan.`, true);
+                    }
+                  }
+                }
+              ]
+        }
+      />
     </div>
   );
 };

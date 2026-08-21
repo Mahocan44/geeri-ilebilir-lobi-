@@ -32,6 +32,8 @@ import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { createStartingDeck, createMarketDeck } from '../lib/kingdomCards';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
+import { triggerHaptic } from '../lib/mobileApkUtils';
+import { MobileGameActionBar } from './MobileGameActionBar';
 
 interface KingdomBattleGameProps {
   room: Room;
@@ -105,11 +107,11 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     requestAnimationFrame(() => {
       const el = document.getElementById(elementId);
       if (el) {
-        el.focus();
+        el.focus({ preventScroll: true });
       } else if (fallbackId) {
         const fallbackEl = document.getElementById(fallbackId);
         if (fallbackEl) {
-          fallbackEl.focus();
+          fallbackEl.focus({ preventScroll: true });
         } else if (attempt < 4) {
           setTimeout(() => focusElementWithRetry(elementId, fallbackId, attempt + 1), 35 * (attempt + 1));
         }
@@ -1260,21 +1262,21 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       e.preventDefault();
       const next = Math.min(myPlayer.hand.length - 1, index + 1);
       setFocusedHandIdx(next);
-      document.getElementById(`hand-card-${next}`)?.focus();
+      document.getElementById(`hand-card-${next}`)?.focus({ preventScroll: true });
     } else if (e.key === 'ArrowLeft') {
       e.preventDefault();
       const prev = Math.max(0, index - 1);
       setFocusedHandIdx(prev);
-      document.getElementById(`hand-card-${prev}`)?.focus();
+      document.getElementById(`hand-card-${prev}`)?.focus({ preventScroll: true });
     } else if (e.key === 'Home') {
       e.preventDefault();
       setFocusedHandIdx(0);
-      document.getElementById('hand-card-0')?.focus();
+      document.getElementById('hand-card-0')?.focus({ preventScroll: true });
     } else if (e.key === 'End') {
       e.preventDefault();
       const last = myPlayer.hand.length - 1;
       setFocusedHandIdx(last);
-      document.getElementById(`hand-card-${last}`)?.focus();
+      document.getElementById(`hand-card-${last}`)?.focus({ preventScroll: true });
     } else if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       handlePlayCard(index);
@@ -1301,21 +1303,21 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       e.preventDefault();
       const next = Math.min(marketLen - 1, index + 1);
       setFocusedMarketIdx(next);
-      document.getElementById(`market-card-${next}`)?.focus();
+      document.getElementById(`market-card-${next}`)?.focus({ preventScroll: true });
     } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
       e.preventDefault();
       const prev = Math.max(0, index - 1);
       setFocusedMarketIdx(prev);
-      document.getElementById(`market-card-${prev}`)?.focus();
+      document.getElementById(`market-card-${prev}`)?.focus({ preventScroll: true });
     } else if (e.key === 'Home') {
       e.preventDefault();
       setFocusedMarketIdx(0);
-      document.getElementById('market-card-0')?.focus();
+      document.getElementById('market-card-0')?.focus({ preventScroll: true });
     } else if (e.key === 'End') {
       e.preventDefault();
       const last = marketLen - 1;
       setFocusedMarketIdx(last);
-      document.getElementById(`market-card-${last}`)?.focus();
+      document.getElementById(`market-card-${last}`)?.focus({ preventScroll: true });
     } else if (e.key === ' ' || e.key === 'Enter') {
       e.preventDefault();
       handleBuyCard(index);
@@ -1931,6 +1933,62 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           </div>
         </div>
       )}
+
+      {/* Mobile / APK Dedicated Bottom Action Dock */}
+      <MobileGameActionBar
+        gameTitle="Krallık Savaşları"
+        isMyTurn={isMyTurn}
+        turnNotice={isMyTurn ? '👑 Senin Hamlen: Kart Oyna veya Pazardan Al' : '⏳ Diğer Krallıklar Oynuyor...'}
+        customStatus={myPlayer ? <span>❤️ {myPlayer.hp} Can | 🪙 {myPlayer.gold} Altın | ⚔️ {myPlayer.attack} Saldırı</span> : undefined}
+        onReadState={announceCurrentStatus}
+        primaryAction={
+          !state?.phase || state.phase === 'waiting'
+            ? isHost
+              ? {
+                  label: 'Savaşı Başlat',
+                  onClick: () => {
+                    const el = document.getElementById('start-kingdom-btn');
+                    if (el) el.click();
+                  },
+                  variant: 'success'
+                }
+              : undefined
+            : isMyTurn
+            ? {
+                label: 'Tüm Kartları Oyna (A)',
+                onClick: handlePlayAllCards,
+                variant: 'primary'
+              }
+            : undefined
+        }
+        secondaryActions={
+          isMyTurn
+            ? [
+                {
+                  id: 'end-turn',
+                  label: 'Turu Bitir',
+                  onClick: handleEndTurn
+                },
+                {
+                  id: 'read-market',
+                  label: 'Pazarı Oku',
+                  onClick: announceMarketSummary
+                }
+              ]
+            : [
+                {
+                  id: 'read-enemies',
+                  label: 'Düşmanlar',
+                  onClick: announceEnemyStatus
+                },
+                {
+                  id: 'read-me',
+                  label: 'Durumum',
+                  onClick: announceCurrentStatus
+                }
+              ]
+        }
+      />
     </div>
   );
 };
