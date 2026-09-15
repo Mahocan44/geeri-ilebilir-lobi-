@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { 
   auth, 
   db, 
@@ -31,7 +31,7 @@ import {
   OperationType
 } from './firebase';
 import { UserProfile, Room, Message, Invitation, Friendship, PrivateMessage, GameType } from './types';
-import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound } from 'lucide-react';
+import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound, Sparkles, Bot } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { authenticateOrRegisterAccount } from './lib/accountAuth';
 import TombalaGame from './components/TombalaGame';
@@ -42,17 +42,19 @@ import { TriviaGame } from './components/TriviaGame';
 import { TwentyOneGame } from './components/TwentyOneGame';
 import { KingdomBattleGame } from './components/KingdomBattleGame';
 import { FarmGame } from './components/FarmGame';
+import { MemoryGame } from './components/MemoryGame';
+import { KaranlikMasaGame } from './components/KaranlikMasaGame';
 import RoomSettingsModal from './components/RoomSettingsModal';
 import { AccessibilitySettingsModal } from './components/AccessibilitySettingsModal';
 import { ProfileStatsSection } from './components/ProfileStatsSection';
 import VoiceChatBar from './components/VoiceChatBar';
 import { MobileLobbyHub } from './components/MobileLobbyHub';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { wakeLockController } from './lib/mobileApkUtils';
+import { wakeLockController, triggerHaptic } from './lib/mobileApkUtils';
 import { announce as globalAnnounce, getChatTtsEnabled } from './lib/announcer';
 import { soundEffects } from './lib/soundEffects';
 import { recordUserGameResult, calculateStatsSummary } from './lib/userStats';
-import { requestBotAIComment, speakAsBot } from './lib/botAiService';
+import { requestBotAIComment, speakAsBot, subscribeBotSpeaking, subscribeBotTyping } from './lib/botAiService';
 
 export default function App() {
   const [user, setUser] = useState<User | null>(null);
@@ -92,14 +94,38 @@ export default function App() {
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [announcement, setAnnouncement] = useState('');
+  const [announcementAssertiveness, setAnnouncementAssertiveness] = useState<'polite' | 'assertive'>('assertive');
+  const [activeTypingBots, setActiveTypingBots] = useState<string[]>([]);
+  const [activeSpeakingBots, setActiveSpeakingBots] = useState<string[]>([]);
   const announceTimeoutRef = useRef<NodeJS.Timeout | null>(null);
 
-  const announce = (msg: string) => {
+  const announce = (
+    msg: string,
+    assertiveness: 'polite' | 'assertive' = 'assertive',
+    enableTts?: boolean
+  ) => {
     if (announceTimeoutRef.current) clearTimeout(announceTimeoutRef.current);
     setAnnouncement(msg);
-    globalAnnounce(msg, 'polite');
-    announceTimeoutRef.current = setTimeout(() => setAnnouncement(''), 3000);
+    setAnnouncementAssertiveness(assertiveness);
+    globalAnnounce(msg, assertiveness, enableTts);
+    announceTimeoutRef.current = setTimeout(() => setAnnouncement(''), 4000);
   };
+
+  useEffect(() => {
+    const unsubSpeaking = subscribeBotSpeaking((botName, isSpeaking) => {
+      setActiveSpeakingBots(prev => isSpeaking ? Array.from(new Set([...prev, botName])) : prev.filter(b => b !== botName));
+    });
+    const unsubTyping = subscribeBotTyping((botName, isTyping) => {
+      setActiveTypingBots(prev => isTyping ? Array.from(new Set([...prev, botName])) : prev.filter(b => b !== botName));
+      if (isTyping) {
+        announce(`${botName} cevap hazırlıyor...`, 'polite', false);
+      }
+    });
+    return () => {
+      unsubSpeaking();
+      unsubTyping();
+    };
+  }, []);
   const roomChatContainerRef = useRef<HTMLDivElement>(null);
   const privateChatContainerRef = useRef<HTMLDivElement>(null);
 
@@ -161,32 +187,182 @@ export default function App() {
     return () => unsubscribe();
   }, []);
 
+  const activeRoomRef = useRef<Room | null>(null);
+  useEffect(() => {
+    activeRoomRef.current = activeRoom;
+  }, [activeRoom]);
+
+  // Check if a room is stale or deserted (completely abandoned with no humans for > 15 mins, or inactive for > 45 mins)
+  const isRoomStale = useCallback((r: Room): boolean => {
+    // If this client is currently in this room, it is NEVER stale
+    if (activeRoomRef.current?.id === r.id) return false;
+
+    const now = Date.now();
+    const humanPlayers = (r.players || []).filter(pId => !(r.botIds || []).includes(pId));
+    
+    // Check if there is an active ongoing game
+    const hasActiveGame = !!(
+      (r.twentyOneState && r.twentyOneState.phase !== 'game_finished') ||
+      (r.farmState && r.farmState.phase !== 'waiting' && r.farmState.phase !== 'game_finished') ||
+      (r.battleshipState && r.battleshipState.phase !== 'finished' && !r.battleshipState.winner) ||
+      (r.tombalaState && r.tombalaState.isPlaying) ||
+      (r.katilKimState && r.katilKimState.phase !== 'waiting' && r.katilKimState.phase !== 'finished') ||
+      (r.triviaState && r.triviaState.stage !== 'waiting' && r.triviaState.stage !== 'game_finished') ||
+      (r.sesliPistState && r.sesliPistState.status === 'playing') ||
+      (r.kingdomBattleState && r.kingdomBattleState.phase !== 'waiting' && r.kingdomBattleState.phase !== 'game_finished') ||
+      (r.memoryGameState && r.memoryGameState.stage !== 'waiting' && r.memoryGameState.stage !== 'game_finished')
+    );
+
+    // If game is actively ongoing, never consider it stale unless inactive for > 60 minutes
+    const lastActive = r.lastActiveAt || r.createdAtEpoch || (r.createdAt?.toMillis ? r.createdAt.toMillis() : null);
+    const elapsedMs = lastActive ? now - lastActive : 0;
+
+    // If no human players at all:
+    if (humanPlayers.length === 0) {
+      // Allow at least 10 minutes grace period
+      if (lastActive && elapsedMs > 600000) return true;
+      return false;
+    }
+
+    if (hasActiveGame) {
+      return elapsedMs > 3600000; // 60 minutes for active game
+    }
+
+    if (lastActive) {
+      // In waiting/playing: 45 minutes of complete inactivity
+      if (elapsedMs > 2700000) return true;
+    }
+
+    return false;
+  }, []);
+
+  // Automatic & Manual cleaner for empty, stale or deserted rooms
+  const purgeEmptyAndDesertedRooms = async (roomsToCheck?: Room[]) => {
+    try {
+      const list = roomsToCheck || rooms;
+      let count = 0;
+      for (const r of list) {
+        if (r.id !== activeRoomRef.current?.id && isRoomStale(r)) {
+          try {
+            await deleteDoc(doc(db, 'rooms', r.id));
+            count++;
+            console.log(`Otomatik kapatılan sahipsiz/inaktif masa: ${r.name} (${r.id})`);
+          } catch (delErr) {
+            console.warn(`Masa silinemedi (${r.id}):`, delErr);
+          }
+        }
+      }
+      return count;
+    } catch (err) {
+      console.warn('Boş odaları temizleme genel hatası:', err);
+      return 0;
+    }
+  };
+
+  const handleManualPurgeRooms = async () => {
+    announce('Boş ve terk edilmiş masalar kontrol ediliyor...');
+    const count = await purgeEmptyAndDesertedRooms();
+    if (count > 0) {
+      soundEffects.playCardFlip();
+      announce(`Terk edilmiş ve kimsenin oynamadığı ${count} masa başarıyla kapatıldı.`);
+    } else {
+      announce('Tüm masalar kontrol edildi. Şu anda kapatılması gereken boş masa bulunmuyor.');
+    }
+  };
+
+  // Lobby rooms query
   useEffect(() => {
     if (!user) return;
-    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(25));
+    const q = query(collection(db, 'rooms'), orderBy('createdAt', 'desc'), limit(50));
     const unsubscribe = onSnapshot(q, (snapshot) => {
-      const roomsData = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Room));
-      setRooms(roomsData);
+      const rawRooms = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() } as Room));
+      
+      // Filter non-stale rooms for display
+      const activeRoomsList = rawRooms.filter(r => !isRoomStale(r));
+      setRooms(activeRoomsList);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'rooms');
       console.error('Rooms snapshot error:', error);
     });
-    return () => unsubscribe();
-  }, [user]);
 
+    // Periodic sweep every 2 minutes for truly deserted rooms (> 15-45 mins inactive)
+    const intervalId = setInterval(() => {
+      purgeEmptyAndDesertedRooms();
+    }, 120000);
+
+    return () => {
+      unsubscribe();
+      clearInterval(intervalId);
+    };
+  }, [user, isRoomStale]);
+
+  // Dedicated realtime listener for the currently active room document
   useEffect(() => {
-    if (activeRoom) {
-      const updatedRoom = rooms.find(r => r.id === activeRoom.id);
-      if (updatedRoom) {
-        if (JSON.stringify(updatedRoom) !== JSON.stringify(activeRoom)) {
-          setActiveRoom(updatedRoom);
-        }
+    if (!activeRoom?.id || !user) return;
+
+    const roomDocRef = doc(db, 'rooms', activeRoom.id);
+    const unsubscribe = onSnapshot(roomDocRef, (docSnap) => {
+      if (docSnap.exists()) {
+        const data = { id: docSnap.id, ...docSnap.data() } as Room;
+        setActiveRoom(prev => {
+          if (!prev || JSON.stringify(prev) !== JSON.stringify(data)) {
+            return data;
+          }
+          return prev;
+        });
       } else {
+        // Document was explicitly deleted
         setActiveRoom(null);
-        announce('Bulunduğunuz oda kapatıldı.');
+        announce('Bulunduğunuz masa kapatıldı.');
       }
-    }
-  }, [rooms, activeRoom]);
+    }, (error) => {
+      console.warn('Active room sync error:', error);
+    });
+
+    return () => unsubscribe();
+  }, [activeRoom?.id, user]);
+
+  // Reliable Heartbeat mechanism: every 30s writes heartbeat for active room
+  useEffect(() => {
+    if (!activeRoom?.id || !user) return;
+
+    const roomId = activeRoom.id;
+    // Send immediate heartbeat on join/enter
+    updateDoc(doc(db, 'rooms', roomId), {
+      lastActiveAt: Date.now()
+    }).catch(() => {});
+
+    const interval = setInterval(() => {
+      updateDoc(doc(db, 'rooms', roomId), {
+        lastActiveAt: Date.now()
+      }).catch(() => {});
+    }, 30000);
+
+    return () => clearInterval(interval);
+  }, [activeRoom?.id, user?.uid]);
+
+  // Window unload / tab close listener to clean up or remove player immediately
+  useEffect(() => {
+    const handleUnload = () => {
+      const currentActive = activeRoomRef.current;
+      if (!currentActive || !user) return;
+      const humanPlayers = (currentActive.players || []).filter(pId => !(currentActive.botIds || []).includes(pId));
+      const remainingHumans = humanPlayers.filter(pId => pId !== user.uid);
+      if (currentActive.createdBy === user.uid || remainingHumans.length === 0) {
+        deleteDoc(doc(db, 'rooms', currentActive.id)).catch(() => {});
+      } else {
+        updateDoc(doc(db, 'rooms', currentActive.id), {
+          players: arrayRemove(user.uid),
+          lastActiveAt: Date.now()
+        }).catch(() => {});
+      }
+    };
+
+    window.addEventListener('beforeunload', handleUnload);
+    return () => {
+      window.removeEventListener('beforeunload', handleUnload);
+    };
+  }, [user]);
 
   useEffect(() => {
     if (!user) return;
@@ -430,17 +606,17 @@ export default function App() {
     }
   }, [activeFriend?.uid, currentView, allPrivateMessages, user?.uid]);
 
-  const prevMessagesCountRef = useRef<number>(0);
+  const seenRoomMessageIdsRef = useRef<Set<string>>(new Set());
   const initialMessagesLoadedRef = useRef<boolean>(false);
 
   useEffect(() => {
     if (!activeRoom) {
       initialMessagesLoadedRef.current = false;
-      prevMessagesCountRef.current = 0;
+      seenRoomMessageIdsRef.current.clear();
       return;
     }
     initialMessagesLoadedRef.current = false;
-    prevMessagesCountRef.current = 0;
+    seenRoomMessageIdsRef.current.clear();
 
     const q = query(collection(db, 'rooms', activeRoom.id, 'messages'), orderBy('timestamp', 'asc'), limit(50));
     const unsubscribe = onSnapshot(q, (snapshot) => {
@@ -450,22 +626,37 @@ export default function App() {
         roomChatContainerRef.current.scrollTop = roomChatContainerRef.current.scrollHeight;
       }
 
-      // Chat TTS: Read new incoming messages from other players aloud
+      // Chat TTS & Screen Reader Live Announcements:
       if (initialMessagesLoadedRef.current) {
-        if (messagesData.length > prevMessagesCountRef.current) {
-          const newMsgs = messagesData.slice(prevMessagesCountRef.current);
-          newMsgs.forEach(msg => {
-            if (msg.senderId !== user?.uid) {
+        const newlyReceived = messagesData.filter(m => !seenRoomMessageIdsRef.current.has(m.id));
+        newlyReceived.forEach(msg => {
+          seenRoomMessageIdsRef.current.add(msg.id);
+          if (msg.senderId !== user?.uid) {
+            const isBot = msg.senderName.includes('🤖') || (activeRoom.botIds || []).some(bId => msg.senderName.includes(activeRoom.botNames?.[bId] || ''));
+            const cleanSender = msg.senderName.replace('🤖', '').trim();
+            const announceMessage = isBot 
+              ? `Bot ${cleanSender}: ${msg.text}` 
+              : `${cleanSender}: ${msg.text}`;
+            
+            // Audio cue for incoming message
+            soundEffects.playMessageReceived();
+
+            // Pass announcement with ASSERTIVE priority so Screen Readers (TalkBack, NVDA, VoiceOver, JAWS)
+            // announce immediately without being delayed or swallowed
+            if (isBot) {
+              announce(announceMessage, 'assertive', false);
               if (getChatTtsEnabled()) {
-                globalAnnounce(`${msg.senderName} mesaj yazdı: ${msg.text}`, 'polite');
+                speakAsBot(cleanSender, announceMessage);
               }
+            } else {
+              announce(announceMessage, 'assertive', getChatTtsEnabled());
             }
-          });
-        }
+          }
+        });
       } else {
+        messagesData.forEach(m => seenRoomMessageIdsRef.current.add(m.id));
         initialMessagesLoadedRef.current = true;
       }
-      prevMessagesCountRef.current = messagesData.length;
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, `rooms/${activeRoom.id}/messages`);
       console.error('Messages snapshot error:', error);
@@ -581,7 +772,9 @@ export default function App() {
   const handleLogout = async () => {
     localStorage.removeItem('bulu_guest_user');
     if (activeRoom && user) {
-      if (activeRoom.createdBy === user.uid) {
+      const humanPlayers = (activeRoom.players || []).filter(pId => !(activeRoom.botIds || []).includes(pId));
+      const remainingHumans = humanPlayers.filter(pId => pId !== user.uid);
+      if (activeRoom.createdBy === user.uid || remainingHumans.length === 0) {
         try {
           await deleteDoc(doc(db, 'rooms', activeRoom.id));
         } catch (error) {
@@ -609,14 +802,18 @@ export default function App() {
 
   const createRoom = async (e: React.FormEvent) => {
     e.preventDefault();
+    soundEffects.playUiClick();
     if (!newRoomName.trim() || !user) return;
     try {
+      const now = Date.now();
       const roomData = {
         name: newRoomName,
         gameType: newRoomGameType,
         createdBy: user.uid,
         creatorName: user.displayName || 'Oyuncu',
         createdAt: serverTimestamp(),
+        createdAtEpoch: now,
+        lastActiveAt: now,
         status: 'waiting',
         players: [user.uid]
       };
@@ -633,8 +830,11 @@ export default function App() {
   };
 
   const joinRoom = async (room: Room) => {
+    soundEffects.playUiClick();
     if (activeRoom && activeRoom.id !== room.id && user) {
-      if (activeRoom.createdBy === user.uid) {
+      const humanPlayers = (activeRoom.players || []).filter(pId => !(activeRoom.botIds || []).includes(pId));
+      const remainingHumans = humanPlayers.filter(pId => pId !== user.uid);
+      if (activeRoom.createdBy === user.uid || remainingHumans.length === 0) {
         try {
           await deleteDoc(doc(db, 'rooms', activeRoom.id));
         } catch (error) {
@@ -643,7 +843,8 @@ export default function App() {
       } else {
         try {
           await updateDoc(doc(db, 'rooms', activeRoom.id), {
-            players: arrayRemove(user.uid)
+            players: arrayRemove(user.uid),
+            lastActiveAt: Date.now()
           });
         } catch (error) {
           console.error('Odadan ayrılma hatası:', error);
@@ -654,12 +855,17 @@ export default function App() {
     if (user && !(room.players || []).includes(user.uid)) {
       try {
         await updateDoc(doc(db, 'rooms', room.id), {
-          players: arrayUnion(user.uid)
+          players: arrayUnion(user.uid),
+          lastActiveAt: Date.now()
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
         console.error('Odaya katılma hatası:', error);
       }
+    } else if (user) {
+      updateDoc(doc(db, 'rooms', room.id), {
+        lastActiveAt: Date.now()
+      }).catch(() => {});
     }
     
     setActiveRoom(room);
@@ -668,7 +874,9 @@ export default function App() {
 
   const leaveRoom = async () => {
     if (activeRoom && user) {
-      if (activeRoom.createdBy === user.uid) {
+      const humanPlayers = (activeRoom.players || []).filter(pId => !(activeRoom.botIds || []).includes(pId));
+      const remainingHumans = humanPlayers.filter(pId => pId !== user.uid);
+      if (activeRoom.createdBy === user.uid || remainingHumans.length === 0) {
         try {
           await deleteDoc(doc(db, 'rooms', activeRoom.id));
           announce(`${activeRoom.name} odası kapatıldı.`);
@@ -759,15 +967,19 @@ export default function App() {
   const sendPrivateMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newPrivateMessage.trim() || !user || !activeFriend) return;
+    const sentText = newPrivateMessage.trim();
+    setNewPrivateMessage('');
+    soundEffects.playMessageSent();
+    triggerHaptic('light');
+    announce(`${activeFriend.displayName} kullanıcısına özel mesajınız gönderildi: "${sentText}"`, 'assertive', true);
     try {
       await addDoc(collection(db, 'privateMessages'), {
         fromId: user.uid,
         toId: activeFriend.uid,
-        text: newPrivateMessage,
+        text: sentText,
         timestamp: serverTimestamp(),
         read: false
       });
-      setNewPrivateMessage('');
     } catch (error) {
       handleFirestoreError(error, OperationType.CREATE, 'privateMessages');
       console.error('Özel mesaj hatası:', error);
@@ -779,6 +991,11 @@ export default function App() {
     if (!newMessage.trim() || !user || !activeRoom) return;
     const sentText = newMessage.trim();
     setNewMessage('');
+
+    // Instant tactile and audio cue
+    soundEffects.playMessageSent();
+    triggerHaptic('light');
+
     try {
       await addDoc(collection(db, 'rooms', activeRoom.id, 'messages'), {
         senderId: user.uid,
@@ -787,37 +1004,145 @@ export default function App() {
         timestamp: serverTimestamp()
       });
 
-      // If room has AI bots, choose one bot to read and respond intelligently via Gemini
+      // If room has AI bots, trigger character-driven AI response
       const roomBots = activeRoom.botIds || [];
       if (roomBots.length > 0) {
-        const randomBotId = roomBots[Math.floor(Math.random() * roomBots.length)];
-        const botName = activeRoom.botNames?.[randomBotId] || 'Bot';
         const roomId = activeRoom.id;
         const currentRoomGameType = activeRoom.gameType;
+        const normalizedMsg = sentText.toLowerCase();
 
-        setTimeout(async () => {
+        // 1. Check if user directly addressed a specific bot by name or keyword
+        let primaryBotId = roomBots.find(bId => {
+          const bName = (activeRoom.botNames?.[bId] || '').toLowerCase();
+          const firstWord = bName.split(' ')[0]; // e.g. 'ahmet' for 'Ahmet Abi'
+          const lastWord = bName.split(' ').slice(-1)[0]; // e.g. 'merlyn' for 'Büyücü Merlyn'
+          return bName && (
+            normalizedMsg.includes(bName) || 
+            (firstWord.length > 2 && normalizedMsg.includes(firstWord)) ||
+            (lastWord.length > 2 && normalizedMsg.includes(lastWord))
+          );
+        });
+
+        const isGroupMention = normalizedMsg.includes('botlar') || 
+                               normalizedMsg.includes('herkes') || 
+                               normalizedMsg.includes('beyler') || 
+                               normalizedMsg.includes('arkadaşlar') ||
+                               normalizedMsg.includes('@bot') ||
+                               normalizedMsg.includes('sizce') ||
+                               normalizedMsg.includes('kim kazanır') ||
+                               normalizedMsg.includes('selam') ||
+                               normalizedMsg.includes('merhaba');
+
+        // 2. If no specific bot was mentioned, choose one naturally
+        if (!primaryBotId) {
+          primaryBotId = roomBots[Math.floor(Math.random() * roomBots.length)];
+        }
+
+        const primaryBotName = activeRoom.botNames?.[primaryBotId] || 'Bot';
+
+        // Provide immediate assertive feedback to screen reader user:
+        announce(`Mesajınız iletildi: "${sentText}". ${primaryBotName} cevap hazırlıyor...`, 'assertive', true);
+
+        // 3. Extract relevant game context if an active game is currently in progress
+        const gameContext: Record<string, any> = {
+          gameType: currentRoomGameType,
+          totalPlayers: (activeRoom.players || []).length,
+          totalBots: roomBots.length,
+          roomBots: roomBots.map(bId => activeRoom.botNames?.[bId] || bId)
+        };
+
+        if (activeRoom.twentyOneState) {
+          gameContext.gameDetail = `21 (Blackjack) oynanıyor. Tur: ${activeRoom.twentyOneState.phase || 'aktif'}.`;
+        } else if (activeRoom.sesliPistState) {
+          gameContext.gameDetail = `Sesli Pişti oynanıyor. Durum: ${activeRoom.sesliPistState.status || 'aktif'}.`;
+        } else if (activeRoom.battleshipState) {
+          gameContext.gameDetail = `Amiral Battı savaşı sürüyor. Faz: ${activeRoom.battleshipState.phase}.`;
+        } else if (activeRoom.katilKimState) {
+          gameContext.gameDetail = `Katil Kim gizemi sürüyor. Faz: ${activeRoom.katilKimState.phase}, Tur: ${activeRoom.katilKimState.round}.`;
+        } else if (activeRoom.tombalaState) {
+          gameContext.gameDetail = `Tombala çekilişi devam ediyor. Son çekilen sayı: ${activeRoom.tombalaState.currentNumber || 'Yok'}.`;
+        } else if (activeRoom.triviaState) {
+          gameContext.gameDetail = `Bilgi Yarışması mücadelesi. Soru: ${(activeRoom.triviaState.currentQuestionIndex || 0) + 1}.`;
+        } else if (activeRoom.kingdomBattleState) {
+          const kbState = activeRoom.kingdomBattleState;
+          const activePObj = kbState.activePlayerId 
+            ? (kbState.players?.[kbState.activePlayerId] || (Array.isArray(kbState.players) ? (kbState.players as any[]).find((p: any) => p?.id === kbState.activePlayerId) : null))
+            : null;
+          const activePName = activePObj?.displayName || 'Bilinmiyor';
+          gameContext.gameDetail = `Krallık Savaşları destansı strateji savaşı. Tur: ${kbState.turnCount || 1}, Faz: ${kbState.phase || 'turn_action'}, Sıra: ${activePName}. Son Olay: ${kbState.lastActionSummary || 'Savaş sürüyor'}.`;
+        } else if (activeRoom.farmState) {
+          const fState = activeRoom.farmState;
+          const farmActiveObj = fState.activePlayerId 
+            ? (fState.players?.[fState.activePlayerId] || (Array.isArray(fState.players) ? (fState.players as any[]).find((p: any) => p?.id === fState.activePlayerId) : null))
+            : null;
+          const farmActiveName = farmActiveObj?.displayName || 'Bilinmiyor';
+          gameContext.gameDetail = `Bereketli Çiftlik hasat zamanı. Mevsim: ${fState.season || 'İlkbahar'}, Tur: ${fState.currentTurn || 1}, Sıra: ${farmActiveName}, Faz: ${fState.phase || 'turn_action'}.`;
+        }
+
+        // Primary Bot responds immediately with maximum speed
+        (async () => {
           try {
             const comment = await requestBotAIComment({
-              botName,
+              botName: primaryBotName,
               gameType: currentRoomGameType,
-              situation: 'Oda sohbetinde oyuncu bir mesaj yazdı',
+              situation: `Masa sohbetinde ${user.displayName || 'Oyuncu'} şu mesajı yazdı: "${sentText}"`,
               userMessage: sentText,
-              activePlayerName: user.displayName || 'Oyuncu'
+              actorName: user.displayName || 'Oyuncu',
+              actorType: 'human_player',
+              humanPlayerName: user.displayName || 'Oyuncu',
+              activePlayerName: user.displayName || 'Oyuncu',
+              gameContext
             });
 
             if (comment) {
               await addDoc(collection(db, 'rooms', roomId, 'messages'), {
-                senderId: randomBotId,
-                senderName: `🤖 ${botName}`,
+                senderId: primaryBotId,
+                senderName: `🤖 ${primaryBotName}`,
                 text: comment,
                 timestamp: serverTimestamp()
               });
-              speakAsBot(botName, `${botName} diyor ki: ${comment}`);
+
+              // If there are multiple bots in the room and the message was a group question or table banter,
+              // have a second bot chime in to create realistic multi-character tabletop dialogue!
+              const otherBots = roomBots.filter(bId => bId !== primaryBotId);
+              const shouldTriggerSecondBot = otherBots.length > 0 && (isGroupMention ? Math.random() < 0.75 : Math.random() < 0.40);
+              
+              if (shouldTriggerSecondBot) {
+                const secondaryBotId = otherBots[Math.floor(Math.random() * otherBots.length)];
+                const secondaryBotName = activeRoom.botNames?.[secondaryBotId] || 'Bot';
+
+                setTimeout(async () => {
+                  try {
+                    const secondComment = await requestBotAIComment({
+                      botName: secondaryBotName,
+                      gameType: currentRoomGameType,
+                      situation: `Masa sohbetinde ${user.displayName || 'Oyuncu'} "${sentText}" yazdı, masadaki diğer bot ${primaryBotName} de az önce "${comment}" diye cevap verdi.`,
+                      userMessage: `${user.displayName || 'Oyuncu'}: "${sentText}" (ve ${primaryBotName}: "${comment}")`,
+                      actorName: user.displayName || 'Oyuncu',
+                      actorType: 'human_player',
+                      humanPlayerName: user.displayName || 'Oyuncu',
+                      activePlayerName: user.displayName || 'Oyuncu',
+                      gameContext
+                    });
+
+                    if (secondComment) {
+                      await addDoc(collection(db, 'rooms', roomId, 'messages'), {
+                        senderId: secondaryBotId,
+                        senderName: `🤖 ${secondaryBotName}`,
+                        text: secondComment,
+                        timestamp: serverTimestamp()
+                      });
+                    }
+                  } catch (e) {
+                    console.warn('Secondary bot reply error:', e);
+                  }
+                }, 1400);
+              }
             }
           } catch (botErr) {
             console.warn('Bot chat reply error:', botErr);
           }
-        }, 1200);
+        })();
       }
     } catch (error) {
       console.error('Mesaj gönderme hatası:', error);
@@ -848,7 +1173,7 @@ export default function App() {
   if (!user) {
     return (
       <div className="min-h-screen bg-neutral-950 text-white flex flex-col items-center justify-center p-4 font-sans selection:bg-emerald-500 selection:text-black">
-        <div aria-live="polite" className="sr-only fixed top-0 left-0">{announcement}</div>
+        <div role={announcementAssertiveness === 'assertive' ? 'alert' : 'status'} aria-live={announcementAssertiveness} className="sr-only fixed top-0 left-0">{announcement}</div>
         
         <motion.div 
           initial={{ opacity: 0, scale: 0.95 }}
@@ -999,7 +1324,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-neutral-950 text-white font-sans flex flex-col">
-      <div aria-live="polite" className="sr-only fixed top-0 left-0">{announcement}</div>
+      <div role={announcementAssertiveness === 'assertive' ? 'alert' : 'status'} aria-live={announcementAssertiveness} className="sr-only fixed top-0 left-0">{announcement}</div>
       
       <div className="flex-1 flex flex-col" aria-hidden={isAnyModalOpen}>
         {/* Header */}
@@ -1009,7 +1334,10 @@ export default function App() {
             <h1 className="text-2xl font-bold text-emerald-500 tracking-tight">BULU</h1>
             <nav className="hidden md:flex items-center gap-1" aria-label="Ana Navigasyon">
               <button 
-                onClick={() => setCurrentView('lobby')}
+                onClick={() => {
+                  soundEffects.playUiClick();
+                  setCurrentView('lobby');
+                }}
                 className={`relative px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'lobby' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
                 aria-label={totalUnreadCount > 0 ? `Lobi, ${totalUnreadCount} okunmamış özel mesaj` : 'Lobi'}
                 aria-current={currentView === 'lobby' ? 'page' : undefined}
@@ -1026,7 +1354,10 @@ export default function App() {
                 )}
               </button>
               <button 
-                onClick={() => setCurrentView('friends')}
+                onClick={() => {
+                  soundEffects.playUiClick();
+                  setCurrentView('friends');
+                }}
                 className={`relative px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'friends' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
                 aria-label={totalUnreadCount > 0 ? `Arkadaşlar, ${totalUnreadCount} okunmamış özel mesaj` : 'Arkadaşlar'}
                 aria-current={currentView === 'friends' ? 'page' : undefined}
@@ -1043,7 +1374,10 @@ export default function App() {
                 )}
               </button>
               <button 
-                onClick={() => setCurrentView('profile')}
+                onClick={() => {
+                  soundEffects.playUiClick();
+                  setCurrentView('profile');
+                }}
                 className={`px-4 py-2 rounded-xl flex items-center gap-2 transition-colors focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'profile' ? 'bg-emerald-500/10 text-emerald-500' : 'text-neutral-400 hover:bg-white/5'}`}
                 aria-label="Profil"
                 aria-current={currentView === 'profile' ? 'page' : undefined}
@@ -1055,7 +1389,10 @@ export default function App() {
           </div>
           <div className="flex items-center gap-4">
             <button
-              onClick={() => setIsAccessibilityModalOpen(true)}
+              onClick={() => {
+                soundEffects.playUiClick();
+                setIsAccessibilityModalOpen(true);
+              }}
               className="p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none text-emerald-400"
               aria-label="Ekran Okuyucu ve Ses Ayarları"
               title="Ekran Okuyucu ve Ses Ayarları"
@@ -1063,7 +1400,10 @@ export default function App() {
               <Volume2 size={20} aria-hidden="true" />
             </button>
             <button
-              onClick={() => setIsInvitationsOpen(true)}
+              onClick={() => {
+                soundEffects.playUiClick();
+                setIsInvitationsOpen(true);
+              }}
               className="relative p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
               aria-label={`Davetler, ${invitations.length} yeni davet`}
             >
@@ -1076,7 +1416,10 @@ export default function App() {
             </button>
             <span className="hidden sm:block text-neutral-400 font-medium">{user.displayName}</span>
             <button
-              onClick={handleLogout}
+              onClick={() => {
+                soundEffects.playUiClick();
+                handleLogout();
+              }}
               className="p-2 hover:bg-white/10 rounded-full transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
               aria-label="Çıkış yap"
             >
@@ -1192,19 +1535,45 @@ export default function App() {
               {/* Room List */}
               <section className={`lg:col-span-1 space-y-4 ${activeRoom ? 'hidden lg:block' : 'block'}`} aria-labelledby="rooms-heading">
                 <div className="flex items-center justify-between">
-                  <h2 id="rooms-heading" className="text-xl font-bold">Oyun Odaları</h2>
-                  <button
-                    onClick={() => setIsCreatingRoom(true)}
-                    className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
-                    aria-label="Yeni oda oluştur"
-                  >
-                    <Plus size={20} />
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <h2 id="rooms-heading" className="text-xl font-bold">Oyun Odaları</h2>
+                    <span className="text-xs px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-medium">
+                      {rooms.length} Aktif
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => {
+                        soundEffects.playUiClick();
+                        handleManualPurgeRooms();
+                      }}
+                      className="p-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none flex items-center gap-1.5 text-xs font-medium border border-white/5"
+                      aria-label="Boş ve terk edilmiş masaları temizle"
+                      title="Boş masaları otomatik kapat ve temizle"
+                    >
+                      <Sparkles size={16} className="text-amber-400" />
+                      <span className="hidden sm:inline">Masaları Temizle</span>
+                    </button>
+                    <button
+                      onClick={() => {
+                        soundEffects.playUiClick();
+                        setIsCreatingRoom(true);
+                      }}
+                      className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none flex items-center gap-1 text-sm font-semibold"
+                      aria-label="Yeni oda oluştur"
+                    >
+                      <Plus size={20} />
+                      <span className="hidden sm:inline pr-1">Yeni Masa</span>
+                    </button>
+                  </div>
                 </div>
 
                 {/* Accessible Settings Lobby Banner */}
                 <button
-                  onClick={() => setIsAccessibilityModalOpen(true)}
+                  onClick={() => {
+                    soundEffects.playUiClick();
+                    setIsAccessibilityModalOpen(true);
+                  }}
                   className="w-full p-3 bg-neutral-900 hover:bg-neutral-800 border border-emerald-500/30 hover:border-emerald-500/60 rounded-2xl flex items-center justify-between text-left transition-all focus:ring-2 focus:ring-emerald-400 outline-none group"
                   aria-label="Ekran okuyucu ses hızı, seviyesi ve sohbet seslendirme ayarlarını aç"
                 >
@@ -1398,7 +1767,7 @@ export default function App() {
 
                   {activeRoom.gameType === 'Bilgi Yarisi' && (
                     <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[400px]">
-                      <TriviaGame room={activeRoom} user={user} />
+                      <TriviaGame room={activeRoom} user={user} allUsers={allUsers} />
                     </div>
                   )}
 
@@ -1420,36 +1789,157 @@ export default function App() {
                     </div>
                   )}
 
-                  <div ref={roomChatContainerRef} className={`flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar ${activeRoom.gameType === 'Tombala' || activeRoom.gameType === 'Katil Kim' || activeRoom.gameType === 'Sesli Pist' || activeRoom.gameType === 'Bilgi Yarisi' || activeRoom.gameType === '21 (Blackjack)' || activeRoom.gameType === 'Krallik Savaslari' || activeRoom.gameType === 'Bereketli Ciftlik' ? 'max-h-48' : ''}`}>
-                    {messages.map((msg, idx) => (
-                      <div 
-                        key={msg.id || idx} 
-                        className={`flex flex-col ${msg.senderId === user.uid ? 'items-end' : 'items-start'}`}
-                      >
-                        <span className="text-xs text-neutral-500 mb-1 px-1">{msg.senderName}</span>
-                        <div className={`max-w-[80%] p-3 rounded-2xl text-sm ${
-                          msg.senderId === user.uid 
-                          ? 'bg-emerald-600 text-white rounded-tr-none' 
-                          : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
-                        }`}>
-                          {msg.text}
+                  {activeRoom.gameType === 'Hafiza Oyunu' && (
+                    <div className="flex-[2] overflow-hidden border-b border-white/10 min-h-[450px]">
+                      <MemoryGame room={activeRoom} user={user} allUsers={allUsers} />
+                    </div>
+                  )}
+
+                  {activeRoom.gameType === 'Karanlik Masa' && (
+                    <div className="flex-[2] overflow-y-auto border-b border-white/10 min-h-[500px]">
+                      <KaranlikMasaGame room={activeRoom} user={user} allUsers={allUsers} onExit={() => setActiveRoom(null)} />
+                    </div>
+                  )}
+
+                  <div 
+                    ref={roomChatContainerRef} 
+                    role="log"
+                    aria-live="polite"
+                    aria-relevant="additions text"
+                    aria-atomic="false"
+                    aria-label="Oda sohbet mesaj akışı"
+                    tabIndex={0}
+                    className={`flex-1 overflow-y-auto p-4 space-y-4 custom-scrollbar focus:outline-none focus:ring-1 focus:ring-emerald-500/30 rounded-lg ${activeRoom.gameType === 'Tombala' || activeRoom.gameType === 'Katil Kim' || activeRoom.gameType === 'Sesli Pist' || activeRoom.gameType === 'Bilgi Yarisi' || activeRoom.gameType === '21 (Blackjack)' || activeRoom.gameType === 'Krallik Savaslari' || activeRoom.gameType === 'Bereketli Ciftlik' || activeRoom.gameType === 'Hafiza Oyunu' || activeRoom.gameType === 'Karanlik Masa' ? 'max-h-48' : ''}`}
+                  >
+                    {messages.map((msg, idx) => {
+                      const isMe = msg.senderId === user.uid;
+                      const isBot = msg.senderName.includes('🤖') || (activeRoom.botIds || []).some(bId => msg.senderName.includes(activeRoom.botNames?.[bId] || ''));
+                      const cleanSender = msg.senderName.replace('🤖', '').trim();
+                      const accessibleSender = isMe ? 'Sen' : (isBot ? `Bot ${cleanSender}` : cleanSender);
+
+                      return (
+                        <div 
+                          key={msg.id || idx} 
+                          role="article"
+                          tabIndex={0}
+                          aria-label={`${accessibleSender}: ${msg.text}`}
+                          className={`flex flex-col focus:outline-none focus:ring-2 focus:ring-emerald-500/50 rounded-xl p-1 transition-all ${isMe ? 'items-end' : 'items-start'}`}
+                        >
+                          <div className="flex items-center gap-1.5 mb-1 px-1">
+                            <span className={`text-xs font-semibold ${isBot ? 'text-indigo-400' : 'text-neutral-400'}`}>
+                              {msg.senderName}
+                            </span>
+                            {activeSpeakingBots.some(b => msg.senderName.includes(b)) && (
+                              <span className="w-2 h-2 rounded-full bg-emerald-400 animate-ping" title="Sesli konuşuyor" aria-label="Sesli konuşuyor" />
+                            )}
+                          </div>
+                          <div className={`max-w-[85%] p-3 rounded-2xl text-sm ${
+                            isMe 
+                            ? 'bg-emerald-600 text-white rounded-tr-none' 
+                            : isBot
+                            ? 'bg-indigo-950/80 text-indigo-100 border border-indigo-500/30 rounded-tl-none shadow-sm'
+                            : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
+                          }`}>
+                            <span className="sr-only">{accessibleSender}: </span>
+                            {msg.text}
+                          </div>
                         </div>
+                      );
+                    })}
+
+                    {/* Live AI Bot Typing and Speaking Statuses */}
+                    {activeTypingBots.map(botName => (
+                      <div key={`typing-${botName}`} className="flex items-center gap-2 text-xs text-sky-400 bg-sky-950/60 border border-sky-500/30 px-3 py-1.5 rounded-2xl w-fit animate-pulse" role="status" aria-live="polite" aria-label={`${botName} cevap yazıyor`}>
+                        <span className="flex gap-1 items-center" aria-hidden="true">
+                          <span className="w-1.5 h-1.5 bg-sky-400 rounded-full animate-bounce" style={{ animationDelay: '0ms' }}></span>
+                          <span className="w-1.5 h-1.5 bg-sky-400 rounded-full animate-bounce" style={{ animationDelay: '150ms' }}></span>
+                          <span className="w-1.5 h-1.5 bg-sky-400 rounded-full animate-bounce" style={{ animationDelay: '300ms' }}></span>
+                        </span>
+                        <span>🤖 <strong>{botName}</strong> cevap yazıyor...</span>
+                      </div>
+                    ))}
+
+                    {activeSpeakingBots.map(botName => (
+                      <div key={`speaking-${botName}`} className="flex items-center gap-2 text-xs text-emerald-400 bg-emerald-950/60 border border-emerald-500/30 px-3 py-1.5 rounded-2xl w-fit" role="status" aria-live="polite" aria-label={`${botName} sesli konuşuyor`}>
+                        <Volume2 size={13} className="animate-pulse text-emerald-400" aria-hidden="true" />
+                        <span>🎙️ <strong>{botName}</strong> konuşuyor...</span>
                       </div>
                     ))}
                   </div>
 
-                  <form onSubmit={sendMessage} className="p-4 bg-neutral-800/50 border-t border-white/10 flex gap-2">
+                  {/* Bot Mention & Quick Roleplay Speech Chips */}
+                  {activeRoom.botIds && activeRoom.botIds.length > 0 && (
+                    <div className="px-3 pt-2 pb-1 bg-neutral-900/90 border-t border-white/5 flex flex-col gap-1.5">
+                      {/* Bot Mentions Bar */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar text-xs pb-1" aria-label="Botlara hızlı sesleniş">
+                        <span className="text-[11px] font-bold text-neutral-400 uppercase tracking-wider shrink-0 flex items-center gap-1">
+                          <Bot size={12} className="text-sky-400" /> Botlar:
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setNewMessage(prev => `@Botlar ${prev}`.trim());
+                            triggerHaptic('light');
+                          }}
+                          className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 text-sky-300 border border-sky-500/20 rounded-lg text-xs font-semibold shrink-0 transition-colors"
+                        >
+                          @Botlar
+                        </button>
+                        {activeRoom.botIds.map(bId => {
+                          const bName = activeRoom.botNames?.[bId] || 'Bot';
+                          return (
+                            <button
+                              key={bId}
+                              type="button"
+                              onClick={() => {
+                                setNewMessage(prev => `@${bName} ${prev}`.trim());
+                                triggerHaptic('light');
+                              }}
+                              className="px-2.5 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-white/10 rounded-lg text-xs font-semibold shrink-0 transition-colors flex items-center gap-1"
+                            >
+                              <span>@{bName}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+
+                      {/* Quick Chat Phrases */}
+                      <div className="flex items-center gap-1.5 overflow-x-auto custom-scrollbar text-[11px] pb-1">
+                        {[
+                          'Selam beyler!',
+                          'Kim kazanır sizce?',
+                          'Taktik verin?',
+                          'Güzel hamleydi!',
+                          'Pes etmiyorum!'
+                        ].map(phrase => (
+                          <button
+                            key={phrase}
+                            type="button"
+                            onClick={() => {
+                              setNewMessage(phrase);
+                              triggerHaptic('light');
+                            }}
+                            className="px-2 py-0.5 bg-neutral-800/80 hover:bg-neutral-700 text-neutral-300 hover:text-white rounded-full border border-white/5 shrink-0 transition-all text-[11px]"
+                          >
+                            💬 {phrase}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <form onSubmit={sendMessage} className="p-3 bg-neutral-800/50 border-t border-white/10 flex gap-2">
                     <input
                       type="text"
                       value={newMessage}
                       onChange={(e) => setNewMessage(e.target.value)}
-                      placeholder="Mesajınızı yazın..."
-                      className="flex-1 bg-neutral-950 border border-white/10 rounded-xl px-4 py-2 focus:ring-2 focus:ring-emerald-500 outline-none"
+                      placeholder={activeRoom.botIds && activeRoom.botIds.length > 0 ? "Botlara veya masaya mesaj yazın (Örn: @Ahmet Abi ne dersin?)..." : "Mesajınızı yazın..."}
+                      className="flex-1 bg-neutral-950 border border-white/10 rounded-xl px-4 py-2 focus:ring-2 focus:ring-emerald-500 outline-none text-sm"
                       aria-label="Mesaj yaz"
                     />
                     <button
                       type="submit"
-                      className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
+                      className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none shrink-0"
                       aria-label="Gönder"
                     >
                       <Send size={20} />
@@ -1638,23 +2128,36 @@ export default function App() {
                         Henüz mesaj yok. İlk mesajı siz gönderin!
                       </div>
                     ) : (
-                      currentFriendPrivateMessages.map((msg, idx) => (
-                        <div 
-                          key={msg.id || idx} 
-                          className={`flex flex-col ${msg.fromId === user.uid ? 'items-end' : 'items-start'}`}
-                        >
-                          <div className={`max-w-[80%] p-3 rounded-2xl text-sm ${
-                            msg.fromId === user.uid 
-                            ? 'bg-emerald-600 text-white rounded-tr-none' 
-                            : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
-                          }`}>
-                            {msg.text}
+                      currentFriendPrivateMessages.map((msg, idx) => {
+                        const isMe = msg.fromId === user.uid;
+                        const senderName = isMe ? 'Sen' : activeFriend.displayName;
+                        const labelText = `${senderName}: ${msg.text}${isMe && msg.read ? ', görüldü' : ''}`;
+
+                        return (
+                          <div 
+                            key={msg.id || idx} 
+                            role="article"
+                            tabIndex={0}
+                            aria-label={labelText}
+                            className={`flex flex-col focus:outline-none focus:ring-2 focus:ring-emerald-500/50 rounded-xl p-1 transition-all ${isMe ? 'items-end' : 'items-start'}`}
+                          >
+                            <span className="text-xs font-semibold text-neutral-400 mb-1 px-1">
+                              {senderName}
+                            </span>
+                            <div className={`max-w-[80%] p-3 rounded-2xl text-sm ${
+                              isMe 
+                              ? 'bg-emerald-600 text-white rounded-tr-none' 
+                              : 'bg-neutral-800 text-neutral-200 rounded-tl-none'
+                            }`}>
+                              <span className="sr-only">{senderName}: </span>
+                              {msg.text}
+                            </div>
+                            {isMe && msg.read && (
+                              <span className="text-[10px] text-emerald-400 mt-0.5 px-1 font-medium">Görüldü</span>
+                            )}
                           </div>
-                          {msg.fromId === user.uid && msg.read && (
-                            <span className="text-[10px] text-emerald-400 mt-0.5 px-1 font-medium">Görüldü</span>
-                          )}
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
 
@@ -1735,7 +2238,10 @@ export default function App() {
       {/* Mobile Navigation */}
       <nav className="md:hidden border-t border-white/10 bg-neutral-900/80 backdrop-blur-md flex items-center justify-around p-2 sticky bottom-0" aria-label="Mobil Navigasyon">
         <button 
-          onClick={() => setCurrentView('lobby')}
+          onClick={() => {
+            soundEffects.playUiClick();
+            setCurrentView('lobby');
+          }}
           className={`relative p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'lobby' ? 'text-emerald-500' : 'text-neutral-500'}`}
           aria-label={totalUnreadCount > 0 ? `Lobi, ${totalUnreadCount} okunmamış özel mesaj` : 'Lobi'}
           aria-current={currentView === 'lobby' ? 'page' : undefined}
@@ -1751,7 +2257,10 @@ export default function App() {
           <span className="text-[10px] font-bold">Lobi</span>
         </button>
         <button 
-          onClick={() => setCurrentView('friends')}
+          onClick={() => {
+            soundEffects.playUiClick();
+            setCurrentView('friends');
+          }}
           className={`relative p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'friends' ? 'text-emerald-500' : 'text-neutral-500'}`}
           aria-label={totalUnreadCount > 0 ? `Arkadaşlar, ${totalUnreadCount} okunmamış özel mesaj` : 'Arkadaşlar'}
           aria-current={currentView === 'friends' ? 'page' : undefined}
@@ -1767,7 +2276,10 @@ export default function App() {
           <span className="text-[10px] font-bold">Arkadaşlar</span>
         </button>
         <button 
-          onClick={() => setCurrentView('profile')}
+          onClick={() => {
+            soundEffects.playUiClick();
+            setCurrentView('profile');
+          }}
           className={`p-3 rounded-2xl flex flex-col items-center gap-1 focus:ring-2 focus:ring-emerald-500 focus:outline-none ${currentView === 'profile' ? 'text-emerald-500' : 'text-neutral-500'}`}
           aria-label="Profil"
           aria-current={currentView === 'profile' ? 'page' : undefined}
@@ -1786,7 +2298,10 @@ export default function App() {
             role="dialog" 
             aria-modal="true" 
             aria-labelledby="modal-heading"
-            onClick={() => setIsCreatingRoom(false)}
+            onClick={() => {
+              soundEffects.playUiClick();
+              setIsCreatingRoom(false);
+            }}
           >
             <motion.div 
               initial={{ scale: 0.9, opacity: 0 }}
@@ -1815,7 +2330,10 @@ export default function App() {
                   <select
                     id="game-type"
                     value={newRoomGameType}
-                    onChange={(e) => setNewRoomGameType(e.target.value as any)}
+                    onChange={(e) => {
+                      soundEffects.playUiClick();
+                      setNewRoomGameType(e.target.value as any);
+                    }}
                     className="w-full bg-neutral-950 border border-white/10 rounded-xl px-4 py-3 focus:ring-2 focus:ring-emerald-500 outline-none"
                   >
                     <option value="Genel">Genel Sohbet</option>
@@ -1827,12 +2345,17 @@ export default function App() {
                     <option value="21 (Blackjack)">21 (Blackjack)</option>
                     <option value="Krallik Savaslari">Krallık Savaşları (Deste İnşa Stratejisi)</option>
                     <option value="Bereketli Ciftlik">🌾 Bereketli Çiftlik (Tarım & Hayvancılık Stratejisi)</option>
+                    <option value="Hafiza Oyunu">🧠 Hafıza & Ses Düellosu (Eşleştirme & Ritim Zinciri)</option>
+                    <option value="Karanlik Masa">🕵️ Karanlık Masa: Cinayet Büro (Co-op Polisiye)</option>
                   </select>
                 </div>
                 <div className="flex gap-3 pt-2">
                   <button
                     type="button"
-                    onClick={() => setIsCreatingRoom(false)}
+                    onClick={() => {
+                      soundEffects.playUiClick();
+                      setIsCreatingRoom(false);
+                    }}
                     className="flex-1 py-3 px-4 bg-neutral-800 hover:bg-neutral-700 rounded-xl font-bold transition-colors"
                   >
                     İptal

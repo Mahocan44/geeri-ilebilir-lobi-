@@ -5,8 +5,6 @@ import { Room, UserProfile, TwentyOneState, TwentyOnePlayerState, TwentyOneCard,
 import { 
   Play, 
   RotateCcw, 
-  Volume2, 
-  VolumeX, 
   HelpCircle, 
   Zap, 
   Bot as BotIcon, 
@@ -16,7 +14,7 @@ import {
   Info
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { announce, speak } from '../lib/announcer';
+import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
@@ -103,7 +101,6 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
   const isHost = room.createdBy === user.uid;
   const gameState = room.twentyOneState;
 
-  const [autoTtsEnabled, setAutoTtsEnabled] = useState(false);
   const [showRulesModal, setShowRulesModal] = useState(false);
   const [selectedBet, setSelectedBet] = useState<number>(50);
   const botActionInProgress = useRef(false);
@@ -536,7 +533,10 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
           requestBotAIComment({
             botName: activePlayer.displayName,
             gameType: '21 (Blackjack)',
-            situation: isBusted ? `21 oyununda ${newScore} puan ile patladım/yandım` : `Kart çektim, toplam puanım ${newScore}`
+            situation: isBusted ? `21 oyununda ${newScore} puan ile patladım (yandım).` : `Kendi sıramda kart çektim, toplam puanım ${newScore} oldu.`,
+            actorName: activePlayer.displayName,
+            actorType: 'bot_itself',
+            humanPlayerName: user.displayName || 'Oyuncu'
           }).then(comment => {
             if (comment) {
               speakAsBot(activePlayer.displayName, comment);
@@ -576,7 +576,10 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
           requestBotAIComment({
             botName: activePlayer.displayName,
             gameType: '21 (Blackjack)',
-            situation: `21 oyununda ${activePlayer.score} puanda kaldım (stand yaptım)`
+            situation: `Kendi sıramda ${activePlayer.score} puanda kaldım (stand yaptım), sıramı devrettim.`,
+            actorName: activePlayer.displayName,
+            actorType: 'bot_itself',
+            humanPlayerName: user.displayName || 'Oyuncu'
           }).then(comment => {
             if (comment) {
               speakAsBot(activePlayer.displayName, comment);
@@ -603,15 +606,15 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
         soundEffects.playCardFlip();
 
         // 1. Reveal dealer's face down card
-        let dealerHand = gameState.dealerHand.map(c => ({ ...c, isFaceDown: false }));
+        let dealerHand = (gameState?.dealerHand || []).map(c => ({ ...c, isFaceDown: false }));
         let dealerScore = calculateScore(dealerHand);
-        let currentDeck = [...gameState.deck];
+        let currentDeck = [...(gameState?.deck || [])];
 
-        const playerList = Object.values(gameState.players) as TwentyOnePlayerState[];
+        const playerList = Object.values(gameState?.players || {}) as TwentyOnePlayerState[];
         const allBusted = playerList.every(p => p.status === 'busted');
 
         const dealerLogs = [
-          ...gameState.logs,
+          ...(gameState?.logs || []),
           `🤵 Kasa kapalı kartını açtı: ${dealerHand[1]?.name || ''}. Kasa Toplamı: ${dealerScore}.`
         ];
 
@@ -738,7 +741,7 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
       prevTurnRef.current = gameState.activePlayerId;
       if (gameState.activePlayerId === user.uid) {
         soundEffects.playTone(660, 'triangle', 0.2, 0.4);
-        speakOrAnnounce(`Sıra sizde! Eliniz: ${myPlayer?.hand.map(c => c.name).join(', ')}. Toplam: ${myPlayer?.score}. Kart Çek (H) veya Kal (S) seçebilirsiniz.`, true);
+        speakOrAnnounce(`Sıra sizde! Eliniz: ${(myPlayer?.hand || []).map(c => c.name).join(', ')}. Toplam: ${myPlayer?.score || 0}. Kart Çek (H) veya Kal (S) seçebilirsiniz.`, true);
       } else {
         const activeName = getPlayerName(gameState.activePlayerId);
         speakOrAnnounce(`Sıra ${activeName} oyuncusunda.`);
@@ -849,8 +852,8 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
       if (key === 'e') {
         e.preventDefault();
         if (myPlayer) {
-          const handStr = myPlayer.hand.map(c => `${c.name} (${c.score})`).join(', ');
-          speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam puanınız: ${myPlayer.score}. Çipleriniz: ${myPlayer.chips}.`, true);
+          const handStr = (myPlayer.hand || []).map(c => `${c.name} (${c.score})`).join(', ');
+          speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam puanınız: ${myPlayer.score || 0}. Çipleriniz: ${myPlayer.chips || 0}.`, true);
         }
       }
     };
@@ -889,25 +892,8 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
           </div>
         </div>
 
-        {/* Action Controls & TTS Toggle */}
+        {/* Action Controls */}
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              const next = !autoTtsEnabled;
-              setAutoTtsEnabled(next);
-              announce(next ? "Dahili sesli okuyucu açıldı" : "Dahili sesli okuyucu kapatıldı (Ekran okuyucunuz için ideal)", 'assertive');
-            }}
-            className={`px-3 py-2 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border ${
-              autoTtsEnabled 
-                ? 'bg-amber-600 text-white border-amber-400' 
-                : 'bg-neutral-800 text-neutral-300 border-white/10 hover:bg-neutral-700'
-            }`}
-            aria-label={autoTtsEnabled ? "Dahili Sesli Okuyucuyu Kapat (Ekran okuyucu kullanıyorsanız önerilir)" : "Dahili Sesli Okuyucuyu Aç"}
-          >
-            {autoTtsEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            <span>{autoTtsEnabled ? 'Ses: Açık' : 'Ses: Kapalı (NVDA/JAWS)'}</span>
-          </button>
-
           <button
             onClick={() => setShowRulesModal(true)}
             className="p-2 rounded-xl bg-neutral-800 hover:bg-neutral-700 text-neutral-300 border border-white/10 transition-colors"
@@ -1139,32 +1125,29 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
                   <button
                     onClick={handleHit}
                     className="p-4 rounded-2xl bg-emerald-600 hover:bg-emerald-500 text-white font-extrabold text-base flex flex-col items-center justify-center gap-1 shadow-lg shadow-emerald-600/30 active:scale-95 transition-all focus:ring-4 focus:ring-emerald-400"
-                    aria-label="Kart Çek (Kısayol tuşu: H)"
+                    aria-label="Kart Çek"
                   >
                     <PlusCircle size={24} />
-                    <span>Kart Çek (Hit)</span>
-                    <span className="text-[10px] font-mono text-emerald-200">Klavye: H</span>
+                    <span>Kart Çek</span>
                   </button>
 
                   <button
                     onClick={handleStand}
                     className="p-4 rounded-2xl bg-rose-600 hover:bg-rose-500 text-white font-extrabold text-base flex flex-col items-center justify-center gap-1 shadow-lg shadow-rose-600/30 active:scale-95 transition-all focus:ring-4 focus:ring-rose-400"
-                    aria-label="Kal / Dur (Kısayol tuşu: S)"
+                    aria-label="Kal"
                   >
                     <HandMetal size={24} />
-                    <span>Kal (Stand)</span>
-                    <span className="text-[10px] font-mono text-rose-200">Klavye: S</span>
+                    <span>Kal</span>
                   </button>
 
                   {myPlayer.hand.length === 2 && myPlayer.chips >= myPlayer.currentBet && (
                     <button
                       onClick={handleDoubleDown}
                       className="col-span-2 sm:col-span-1 p-4 rounded-2xl bg-amber-500 hover:bg-amber-400 text-black font-extrabold text-base flex flex-col items-center justify-center gap-1 shadow-lg shadow-amber-500/30 active:scale-95 transition-all focus:ring-4 focus:ring-amber-300"
-                      aria-label="İkiye Katla (Kısayol tuşu: D)"
+                      aria-label="İkiye Katla"
                     >
                       <Zap size={24} />
-                      <span>İkiye Katla (2x)</span>
-                      <span className="text-[10px] font-mono text-neutral-900">Klavye: D</span>
+                      <span>İkiye Katla</span>
                     </button>
                   )}
                 </div>
@@ -1483,8 +1466,8 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
         }
         onReadState={() => {
           if (myPlayer) {
-            const handStr = myPlayer.hand.map(c => `${c.name} (${c.score})`).join(', ');
-            speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam puanınız: ${myPlayer.score}. Çipleriniz: ${myPlayer.chips}.`, true);
+            const handStr = (myPlayer.hand || []).map(c => `${c.name} (${c.score})`).join(', ');
+            speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam puanınız: ${myPlayer.score || 0}. Çipleriniz: ${myPlayer.chips || 0}.`, true);
           }
         }}
         primaryAction={
@@ -1530,7 +1513,7 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
                     if (gameState?.dealerHand) {
                       const visible = gameState.dealerStatus === 'hidden'
                         ? `${gameState.dealerHand[0]?.name || 'Gizli'} ve 1 Kapalı Kart`
-                        : gameState.dealerHand.map(c => c.name).join(', ');
+                        : (gameState.dealerHand || []).map(c => c.name).join(', ');
                       speakOrAnnounce(`Kasanın eli: ${visible}. Toplam: ${gameState.dealerScore || 'Gizli'}.`, true);
                     }
                   }
@@ -1540,7 +1523,7 @@ export const TwentyOneGame: React.FC<TwentyOneGameProps> = ({ room, user, allUse
                   label: 'Elimi Oku',
                   onClick: () => {
                     if (myPlayer) {
-                      const handStr = myPlayer.hand.map(c => `${c.name} (${c.score})`).join(', ');
+                      const handStr = (myPlayer.hand || []).map(c => `${c.name} (${c.score})`).join(', ');
                       speakOrAnnounce(`Eliniz: ${handStr || 'boş'}. Toplam: ${myPlayer.score} puan.`, true);
                     }
                   }

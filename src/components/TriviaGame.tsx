@@ -1,17 +1,15 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
-import { Room, TriviaState, TriviaQuestionState } from '../types';
+import { Room, TriviaState, TriviaQuestionState, UserProfile } from '../types';
 import { db, doc, updateDoc, User } from '../firebase';
 import { getRandomQuestions, getCategoryBadgeColor } from '../data/triviaQuestions';
 import { soundEffects } from '../lib/soundEffects';
-import { announce, speak } from '../lib/announcer';
+import { announce } from '../lib/announcer';
 import { recordUserGameResult } from '../lib/userStats';
 import { triggerHaptic } from '../lib/mobileApkUtils';
 import { MobileGameActionBar } from './MobileGameActionBar';
 import { 
   HelpCircle, 
   Trophy, 
-  Volume2, 
-  VolumeX, 
   Clock, 
   CheckCircle2, 
   XCircle, 
@@ -26,6 +24,7 @@ import {
 interface TriviaGameProps {
   room: Room;
   user: User;
+  allUsers?: UserProfile[];
 }
 
 const QUESTION_DURATION_SEC = 15;
@@ -43,12 +42,10 @@ function normalizeQuestions(questions: any): TriviaQuestionState[] {
   return [];
 }
 
-export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
+export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user, allUsers = [] }) => {
   const isHost = room.createdBy === user.uid;
   const triviaState = room.triviaState;
 
-  // Accessibility: Built-in TTS is disabled by default so blind users can use NVDA/JAWS/VoiceOver comfortably!
-  const [autoTtsEnabled, setAutoTtsEnabled] = useState(false);
   const [remainingTime, setRemainingTime] = useState<number>(QUESTION_DURATION_SEC);
   const [reviewCountdown, setReviewCountdown] = useState<number>(REVIEW_AUTO_ADVANCE_SEC);
   const questionHeadingRef = useRef<HTMLHeadingElement>(null);
@@ -66,8 +63,13 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
   const getPlayerName = useCallback((uid: string) => {
     if (uid === user.uid) return user.displayName || 'Sen';
     if (room.botNames && room.botNames[uid]) return `🤖 ${room.botNames[uid]}`;
+    if (allUsers && allUsers.length > 0) {
+      const found = allUsers.find(u => u.uid === uid);
+      if (found?.displayName) return found.displayName;
+    }
+    if (uid === room.createdBy && room.creatorName) return room.creatorName;
     return 'Oyuncu';
-  }, [user, room.botNames]);
+  }, [user, room.botNames, room.createdBy, room.creatorName, allUsers]);
 
   // 1. Initialize Game (Host only)
   const startGame = async () => {
@@ -163,7 +165,8 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
         'triviaState.stage': 'game_finished',
         'triviaState.winnerIds': winners
       });
-      announce(`Bilgi Yarışması tamamlandı! Tebrikler! P tuşuna basarak skorları dinleyebilirsiniz.`, 'assertive');
+      const winnerNames = winners.map(wId => getPlayerName(wId)).join(' ve ');
+      announce(`Bilgi Yarışması tamamlandı! Kazanan: ${winnerNames || 'Oyuncu'} (${maxScore >= 0 ? maxScore : 0} puan). Tebrikler!`, 'assertive');
     } else {
       // Reset start time for next question
       const updatedQuestions = [...currentQuestions];
@@ -270,13 +273,9 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
       const optB = currentQ.options?.[1] ?? '';
       const optC = currentQ.options?.[2] ?? '';
       const optD = currentQ.options?.[3] ?? '';
-      const textToRead = `Soru ${currentQIndex + 1} / ${triviaState?.totalQuestions || 10}. Kategori: ${currentQ.category}. ${currentQ.questionText}. Şıklar: A şıkkı: ${optA}, B şıkkı: ${optB}, C şıkkı: ${optC}, D şıkkı: ${optD}. Cevaplamak için klavyenizden 1, 2, 3, 4 veya A, B, C, D tuşlarına basınız.`;
+      const textToRead = `Soru ${currentQIndex + 1} / ${triviaState?.totalQuestions || 10}. Kategori: ${currentQ.category}. ${currentQ.questionText}. A: ${optA}, B: ${optB}, C: ${optC}, D: ${optD}.`;
       
-      announce(textToRead, 'assertive', false);
-
-      if (autoTtsEnabled) {
-        speak(textToRead, true);
-      }
+      announce(textToRead, 'assertive');
     } else if (stage === 'question_review' && currentQ) {
       const correctLetter = ['A', 'B', 'C', 'D'][currentQ.correctIndex];
       const correctText = currentQ.options?.[currentQ.correctIndex] ?? '';
@@ -296,24 +295,23 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
       }
 
       reviewText += ` Sonraki soruya ${reviewCountdown} saniye sonra geçilecek.`;
-      announce(reviewText, 'assertive', false);
-
-      if (autoTtsEnabled) {
-        speak(reviewText, true);
-      }
+      announce(reviewText, 'assertive');
     } else if (stage === 'game_finished' && triviaState) {
       const myScore = triviaState.scores?.[user.uid] || 0;
       const isWon = (triviaState.winnerIds || []).includes(user.uid);
       recordUserGameResult(user.uid, 'Bilgi Yarisi', isWon, `trivia_${room.id}_finished`, room.name);
 
-      const finishText = `Bilgi yarışması sona erdi! Toplam puanınız: ${myScore}. Liderlik tablosunu inceleyebilirsiniz.`;
-      announce(finishText, 'assertive', false);
+      const sortedScores = Object.entries(triviaState.scores || {}).sort(([, a], [, b]) => Number(b) - Number(a));
+      const topWinner = sortedScores[0];
+      const topScore = topWinner ? topWinner[1] : 0;
+      const winnersText = (triviaState.winnerIds && triviaState.winnerIds.length > 0)
+        ? triviaState.winnerIds.map(wId => getPlayerName(wId)).join(' ve ')
+        : (topWinner ? getPlayerName(topWinner[0]) : 'Oyuncu');
 
-      if (autoTtsEnabled) {
-        speak(finishText, true);
-      }
+      const finishText = `Bilgi yarışması sona erdi! Kazanan: ${winnersText} (${topScore} puan). Toplam puanınız: ${myScore}. Liderlik tablosunu inceleyebilirsiniz.`;
+      announce(finishText, 'assertive');
     }
-  }, [stage, currentQIndex, autoTtsEnabled, currentQ, triviaState?.totalQuestions, myAnswer]);
+  }, [stage, currentQIndex, currentQ, triviaState?.totalQuestions, myAnswer]);
 
   // 8. Player Answer Submission
   const submitAnswer = async (choiceIndex: number) => {
@@ -477,8 +475,11 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
       // Score check shortcut: P
       if (key === 'p' && triviaState) {
         e.preventDefault();
+        const sorted = Object.entries(triviaState.scores || {}).sort(([, a], [, b]) => Number(b) - Number(a));
         const myScore = triviaState.scores?.[user.uid] || 0;
-        announce(`Puanınız: ${myScore}`, 'assertive', false);
+        const myRank = sorted.findIndex(([uid]) => uid === user.uid) + 1;
+        const scoresSummary = sorted.map(([uid, sc], idx) => `${idx + 1}. ${getPlayerName(uid)}: ${sc} puan`).join(', ');
+        announce(`Puanınız: ${myScore}${myRank > 0 ? ` (${myRank}. sıradasınız)` : ''}. Sıralama: ${scoresSummary || 'Henüz puan yok'}.`, 'assertive', false);
       }
 
       // Host skip review countdown shortcut: Space / Enter / N
@@ -515,26 +516,8 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
           </div>
         </div>
 
-        {/* Controls & Screen Reader Audio Toggle */}
+        {/* Controls & Screen Reader Information */}
         <div className="flex items-center gap-2">
-          <button
-            onClick={() => {
-              const next = !autoTtsEnabled;
-              setAutoTtsEnabled(next);
-              announce(next ? "Dahili sesli okuyucu açıldı" : "Dahili sesli okuyucu kapatıldı (Ekran okuyucunuz için ideal)", 'assertive');
-            }}
-            className={`px-3 py-2 rounded-xl text-xs font-semibold flex items-center gap-1.5 transition-all border ${
-              autoTtsEnabled 
-                ? 'bg-indigo-600 text-white border-indigo-400' 
-                : 'bg-neutral-800 text-neutral-300 border-white/10 hover:bg-neutral-700'
-            }`}
-            aria-label={autoTtsEnabled ? "Dahili Sesli Okuyucuyu Kapat (Ekran okuyucu kullanıyorsanız önerilir)" : "Dahili Sesli Okuyucuyu Aç"}
-            title="Ekran okuyucu kullanıyorsanız kapalı tutabilirsiniz"
-          >
-            {autoTtsEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-            <span>{autoTtsEnabled ? 'Dahili Ses: Açık' : 'Dahili Ses: Kapalı (NVDA Uyumlu)'}</span>
-          </button>
-
           {isHost && stage === 'waiting' && (
             <button
               onClick={startGame}
@@ -677,6 +660,11 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
             </div>
             <div>
               <h3 className="text-2xl font-black text-white">Yarışma Tamamlandı!</h3>
+              {triviaState.winnerIds && triviaState.winnerIds.length > 0 && (
+                <div className="mt-2 text-base font-bold text-amber-400">
+                  🏆 Kazanan: {(triviaState.winnerIds || []).map(wId => getPlayerName(wId)).join(' ve ')} ({triviaState.scores?.[triviaState.winnerIds[0]] || 0} Puan)
+                </div>
+              )}
               <p className="text-sm text-neutral-300 mt-1">
                 Tüm soruları tamamladınız. İşte nihai skor tablosu:
               </p>
@@ -706,14 +694,23 @@ export const TriviaGame: React.FC<TriviaGameProps> = ({ room, user }) => {
                 .map(([pId, score], index) => {
                   const name = getPlayerName(pId);
                   const isBot = room.botIds?.includes(pId);
+                  const isMe = pId === user.uid;
                   return (
-                    <div key={pId} className="p-3 bg-neutral-900/60 rounded-xl border border-white/5 flex items-center justify-between">
+                    <div 
+                      key={pId} 
+                      className={`p-3 rounded-xl border flex items-center justify-between transition-all ${
+                        isMe 
+                          ? 'bg-amber-500/10 border-amber-500/30 text-amber-200' 
+                          : 'bg-neutral-900/60 border-white/5 text-slate-200'
+                      }`}
+                      aria-label={`${index + 1}. sıra: ${name}, ${score} puan`}
+                    >
                       <div className="flex items-center gap-2 truncate">
                         <span className="text-xs font-bold text-amber-400">#{index + 1}</span>
-                        {isBot ? <BotIcon size={14} className="text-indigo-400" /> : null}
-                        <span className="text-xs font-medium text-slate-200 truncate">{name}</span>
+                        {isBot ? <BotIcon size={14} className="text-indigo-400 shrink-0" /> : null}
+                        <span className="text-xs font-medium truncate">{name}</span>
                       </div>
-                      <span className="text-xs font-bold text-emerald-400 ml-2">{score}p</span>
+                      <span className="text-xs font-bold text-emerald-400 ml-2 shrink-0">{score}p</span>
                     </div>
                   );
                 })}

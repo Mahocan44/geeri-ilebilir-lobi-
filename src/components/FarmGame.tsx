@@ -19,8 +19,6 @@ import {
   Wind, 
   Sparkles, 
   Trophy, 
-  Volume2, 
-  VolumeX, 
   HelpCircle, 
   Play, 
   CheckCircle, 
@@ -63,7 +61,6 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
   const isHost = room.createdBy === user.uid;
   const state = room.farmState;
 
-  const [ttsActive, setTtsActive] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [selectedPlotIndex, setSelectedPlotIndex] = useState<number>(0);
   const [activeTab, setActiveTab] = useState<'tarla' | 'hayvanlar' | 'pazar' | 'gelistirmeler' | 'skor'>('tarla');
@@ -105,26 +102,11 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     });
   }, [selectedPlotIndex]);
 
-  // Safe voice & screen reader speech handler
+  // Screen reader (TalkBack & VoiceOver) announcer & optional speech handler
   const playSpeech = useCallback((text: string, priority: boolean = false) => {
     if (!text || !text.trim()) return;
-    if (ttsActive) {
-      announce(text, priority ? 'assertive' : 'polite');
-    }
-  }, [ttsActive]);
-
-  // Voice toggle
-  const toggleTts = () => {
-    setTtsActive(prev => {
-      const nextVal = !prev;
-      if (nextVal) {
-        announce('Sesli anlatım açıldı');
-      } else {
-        announce('Sesli anlatım kapatıldı');
-      }
-      return nextVal;
-    });
-  };
+    announce(text, priority ? 'assertive' : 'polite');
+  }, []);
 
   // Sound unlock helper
   const handleUserGesture = () => {
@@ -282,7 +264,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
 
     // 1. ADIM: HASAT (Olgunlaşmış ve hasada hazır tarlaları topla)
     let harvestedCrops: string[] = [];
-    bot.plots = bot.plots.map((p, idx) => {
+    bot.plots = (bot.plots || []).map((p, idx) => {
       if (p.isHarvestReady && p.crop) {
         const yieldAmount = currentState.weather === 'bereket' ? 2 : 1;
         bot.inventory[p.crop] = (bot.inventory[p.crop] || 0) + yieldAmount;
@@ -308,7 +290,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     // 2. ADIM: SULAMA (Ekili ama henüz sulanmamış tarlaları sula)
     let wateredPlotsCount = 0;
     if (!isRaining) {
-      bot.plots = bot.plots.map(p => {
+      bot.plots = (bot.plots || []).map(p => {
         if (p.crop && !p.isWatered && !p.isHarvestReady) {
           wateredPlotsCount++;
           return { ...p, isWatered: true };
@@ -323,7 +305,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     // 3. ADIM: AKILLI PAZAR SATIŞI (Ambardaki ürünleri piyasaya satarak altın kazan)
     let goldGained = 0;
     const soldItemsSummary: string[] = [];
-    (Object.keys(bot.inventory) as (keyof typeof bot.inventory)[]).forEach(item => {
+    (Object.keys(bot.inventory || {}) as (keyof typeof bot.inventory)[]).forEach(item => {
       const count = bot.inventory[item] || 0;
       if (count > 0) {
         const itemPrice = prices[item] || 10;
@@ -349,7 +331,7 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     // 4. ADIM: GÜBRELEME (Gerekiyorsa ve bütçe uygunsa gübreleme yap)
     if (bot.gold >= UPGRADES_INFO.fertilizer.cost + 25 || bot.fertilizerBags > 0) {
       let fertilizedCount = 0;
-      bot.plots = bot.plots.map(p => {
+      bot.plots = (bot.plots || []).map(p => {
         if (p.crop && !p.isFertilized && !p.isHarvestReady && fertilizedCount === 0) {
           const isPlantedThisTurn = p.plantedTurn === currentState.currentTurn;
           const nextStage = p.stage + 1;
@@ -376,12 +358,12 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
     }
 
     // 5. ADIM: MEVSİMSEL VE STRATEJİK TOHUM EKME
-    const emptyPlots = bot.plots.filter(p => !p.crop);
+    const emptyPlots = (bot.plots || []).filter(p => !p.crop);
     if (emptyPlots.length > 0) {
       let plantedSummary: string[] = [];
       const remainingTurns = currentState.maxTurns - currentState.currentTurn;
 
-      bot.plots = bot.plots.map((p, pIdx) => {
+      bot.plots = (bot.plots || []).map((p, pIdx) => {
         if (!p.crop) {
           // Mevsim & Büyüme süresi optimizasyonu
           let preferredCrop: CropType = 'bugday';
@@ -450,8 +432,10 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
       requestBotAIComment({
         botName: botName,
         gameType: 'Bereketli Çiftlik',
-        situation: `Tur: ${currentState.currentTurn}/${currentState.maxTurns}, Mevsim: ${getSeasonName(currentState.season)}, Kasa: ${bot.gold} altın, Hayvanlar: ${bot.animals.tavuk} tavuk, ${bot.animals.inek} inek.`,
-        activePlayerName: botName
+        situation: `Kendi sıramda tarlamı ve çiftliğimi düzenledim. Tur: ${currentState.currentTurn}/${currentState.maxTurns}, Mevsim: ${getSeasonName(currentState.season)}, Kasamdaki altın: ${bot.gold}, Hayvanlarım: ${bot.animals.tavuk} tavuk, ${bot.animals.inek} inek.`,
+        actorName: botName,
+        actorType: 'bot_itself',
+        humanPlayerName: user?.displayName || 'Oyuncu'
       }).then(comment => {
         if (comment) speakAsBot(botName, comment);
       });
@@ -1298,19 +1282,6 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
 
           <div className="flex items-center gap-2">
             <button
-              onClick={toggleTts}
-              className={`p-2.5 rounded-xl border transition-all ${
-                ttsActive 
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' 
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}
-              aria-label={ttsActive ? 'Sesli anlatımı kapat' : 'Sesli anlatımı aç'}
-              title={ttsActive ? 'Sesli Anlatım Açık' : 'Sesli Anlatım Kapalı'}
-            >
-              {ttsActive ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-            </button>
-
-            <button
               onClick={() => setShowHelpModal(true)}
               className="p-2.5 bg-slate-800 hover:bg-slate-700 border border-slate-700 text-slate-300 rounded-xl transition-all"
               aria-label="Nasıl oynanır ve kurallar"
@@ -1563,18 +1534,6 @@ export const FarmGame: React.FC<FarmGameProps> = ({ room, user, allUsers = [] })
                 </div>
               </div>
             )}
-
-            <button
-              onClick={toggleTts}
-              className={`p-2.5 rounded-xl border transition-all ${
-                ttsActive 
-                  ? 'bg-emerald-500/20 border-emerald-500/40 text-emerald-300' 
-                  : 'bg-slate-800 border-slate-700 text-slate-400'
-              }`}
-              aria-label={ttsActive ? 'Sesli anlatımı kapat' : 'Sesli anlatımı aç'}
-            >
-              {ttsActive ? <Volume2 className="w-5 h-5" /> : <VolumeX className="w-5 h-5" />}
-            </button>
           </div>
         </div>
 

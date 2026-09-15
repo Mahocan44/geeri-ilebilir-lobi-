@@ -6,6 +6,8 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Room, UserProfile, SesliPistHazard } from '../types';
 import { User } from 'firebase/auth';
 import { BOT_PERSONALITIES } from '../lib/botPersonalities';
+import { announce } from '../lib/announcer';
+import { soundEffects } from '../lib/soundEffects';
 
 interface RoomSettingsModalProps {
   isOpen: boolean;
@@ -146,12 +148,24 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
         }
         
         const roles: ('katil' | 'polis' | 'doktor' | 'sivil' | 'mafya_babasi' | 'gozcu' | 'avci')[] = [];
-        if (players.length >= 1) roles.push('katil');
-        if (players.length >= 2) roles.push('polis');
-        if (players.length >= 3) roles.push('doktor');
-        if (players.length >= 4) roles.push('mafya_babasi');
-        if (players.length >= 5) roles.push('gozcu');
-        if (players.length >= 6) roles.push('avci');
+        if (players.length <= 7) {
+          // 7 veya daha az oyuncu: Tam olarak 1 Katil
+          roles.push('katil');
+          if (players.length >= 2) roles.push('polis');
+          if (players.length >= 3) roles.push('doktor');
+          if (players.length >= 5) roles.push('avci');
+          if (players.length >= 6) roles.push('gozcu');
+        } else {
+          // 8 veya daha fazla oyuncu: Tam olarak 2 Katil (1 Katil + 1 Mafya Babası)
+          roles.push('katil');
+          roles.push('mafya_babasi');
+          roles.push('polis');
+          roles.push('doktor');
+          roles.push('avci');
+          roles.push('gozcu');
+        }
+        
+        // Geri kalan tüm oyuncular Sivil (Köylü)
         while (roles.length < players.length) {
           roles.push('sivil');
         }
@@ -334,8 +348,10 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
   const handleStopGame = async () => {
     if (!isHost) return;
     
-    if (room.gameType === 'Tombala') {
-      try {
+    try {
+      const now = Date.now();
+
+      if (room.gameType === 'Tombala') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'tombalaState.isPlaying': false,
           'tombalaState.drawnNumbers': [],
@@ -343,90 +359,117 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
           'tombalaState.cinko1Winner': null,
           'tombalaState.cinko2Winner': null,
           'tombalaState.tombalaWinner': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === 'Katil Kim') {
-      try {
+        try {
+          const playersRef = collection(db, 'rooms', room.id, 'tombalaPlayers');
+          const snapshot = await getDocs(playersRef);
+          const resetPromises = snapshot.docs.map(d => updateDoc(d.ref, { markedNumbers: [] }).catch(() => {}));
+          await Promise.all(resetPromises);
+        } catch (subErr) {
+          console.error("Tombala oyuncu sıfırlama:", subErr);
+        }
+      } else if (room.gameType === 'Katil Kim') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'katilKimState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === 'Amiral Batti') {
-      try {
+        try {
+          const playersRef = collection(db, 'rooms', room.id, 'katilKimPlayers');
+          const snapshot = await getDocs(playersRef);
+          const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref).catch(() => {}));
+          await Promise.all(deletePromises);
+        } catch (subErr) {
+          console.error("Katil Kim oyuncu silme:", subErr);
+        }
+      } else if (room.gameType === 'Amiral Batti') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'battleshipState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-        // Delete player data
-        const playersRef = collection(db, 'rooms', room.id, 'battleshipPlayers');
-        const snapshot = await getDocs(playersRef);
-        const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref).catch(err => handleFirestoreError(err, OperationType.DELETE, d.ref.path)));
-        await Promise.all(deletePromises);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === 'Sesli Pist') {
-      try {
+        try {
+          const playersRef = collection(db, 'rooms', room.id, 'battleshipPlayers');
+          const snapshot = await getDocs(playersRef);
+          const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref).catch(() => {}));
+          await Promise.all(deletePromises);
+        } catch (subErr) {
+          console.error("Amiral Battı oyuncu silme:", subErr);
+        }
+      } else if (room.gameType === 'Sesli Pist') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'sesliPistState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-        const playersRef = collection(db, 'rooms', room.id, 'sesliPistPlayers');
-        const snapshot = await getDocs(playersRef);
-        const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref).catch(err => handleFirestoreError(err, OperationType.DELETE, d.ref.path)));
-        await Promise.all(deletePromises);
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === '21 (Blackjack)') {
-      try {
+        try {
+          const playersRef = collection(db, 'rooms', room.id, 'sesliPistPlayers');
+          const snapshot = await getDocs(playersRef);
+          const deletePromises = snapshot.docs.map(d => deleteDoc(d.ref).catch(() => {}));
+          await Promise.all(deletePromises);
+        } catch (subErr) {
+          console.error("Sesli Pist oyuncu silme:", subErr);
+        }
+      } else if (room.gameType === 'Bilgi Yarisi') {
+        await updateDoc(doc(db, 'rooms', room.id), {
+          'triviaState': null,
+          status: 'waiting',
+          lastActiveAt: now
+        });
+      } else if (room.gameType === '21 (Blackjack)') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'twentyOneState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === 'Krallik Savaslari') {
-      try {
+      } else if (room.gameType === 'Krallik Savaslari') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'kingdomBattleState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
-      }
-    } else if (room.gameType === 'Bereketli Ciftlik') {
-      try {
+      } else if (room.gameType === 'Bereketli Ciftlik') {
         await updateDoc(doc(db, 'rooms', room.id), {
           'farmState': null,
-          status: 'waiting'
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Bereketli Çiftlik durdurulurken hata:", error);
-      }
-    } else {
-      try {
+      } else if (room.gameType === 'Hafiza Oyunu') {
         await updateDoc(doc(db, 'rooms', room.id), {
-          status: 'waiting'
+          'memoryGameState': null,
+          status: 'waiting',
+          lastActiveAt: now
         });
-      } catch (error) {
-        handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
-        console.error("Oyunu durdururken hata:", error);
+      } else if (room.gameType === 'Karanlik Masa') {
+        await updateDoc(doc(db, 'rooms', room.id), {
+          'karanlikMasaState': null,
+          status: 'waiting',
+          lastActiveAt: now
+        });
+      } else {
+        await updateDoc(doc(db, 'rooms', room.id), {
+          status: 'waiting',
+          'tombalaState': null,
+          'katilKimState': null,
+          'battleshipState': null,
+          'sesliPistState': null,
+          'triviaState': null,
+          'twentyOneState': null,
+          'kingdomBattleState': null,
+          'farmState': null,
+          'memoryGameState': null,
+          lastActiveAt: now
+        });
       }
+
+      soundEffects.playCardFlip();
+      announce('Oyun durduruldu ve masa bekleme moduna alındı.', 'assertive');
+      onClose();
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, `rooms/${room.id}`);
+      console.error("Oyunu durdururken hata:", error);
     }
   };
 
@@ -459,24 +502,30 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
   const handleLeaveRoom = async () => {
     try {
       const playersList = room.players || [];
-      if (isHost && playersList.length > 1) {
-        // If host leaves without transferring, transfer to the next player automatically
-        const nextPlayerId = playersList.find(id => id !== user.uid);
+      const humanPlayersList = playersList.filter(id => !(room.botIds || []).includes(id));
+      const remainingHumans = humanPlayersList.filter(id => id !== user.uid);
+
+      if (remainingHumans.length === 0) {
+        // If no human player remains in the room, close and delete the room completely
+        await deleteDoc(doc(db, 'rooms', room.id));
+      } else if (isHost) {
+        // If host leaves but other players exist, transfer host role to the next player automatically
+        const nextPlayerId = remainingHumans[0];
         const nextPlayer = allUsers.find(u => u.uid === nextPlayerId);
         if (nextPlayerId && nextPlayer) {
           await updateDoc(doc(db, 'rooms', room.id), {
             players: arrayRemove(user.uid),
             createdBy: nextPlayerId,
-            creatorName: nextPlayer.displayName
+            creatorName: nextPlayer.displayName || 'Oyuncu'
           });
+        } else {
+          await deleteDoc(doc(db, 'rooms', room.id));
         }
-      } else if (isHost && playersList.length === 1) {
-        // If host is the only one, close the room
-        await deleteDoc(doc(db, 'rooms', room.id));
       } else {
         // Normal player leaves
         await updateDoc(doc(db, 'rooms', room.id), {
-          players: arrayRemove(user.uid)
+          players: arrayRemove(user.uid),
+          lastActiveAt: Date.now()
         });
       }
       onLeaveRoom();
@@ -491,13 +540,17 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
   const botPlayerIds = (room.botIds || []);
   const totalParticipantCount = humanPlayerIds.length + botPlayerIds.length;
   const roomPlayers = allUsers.filter(u => humanPlayerIds.includes(u.uid) && u.uid !== user.uid);
-  const isTombalaStarted = room.gameType === 'Tombala' && (room.tombalaState?.isPlaying || (room.tombalaState?.drawnNumbers && room.tombalaState.drawnNumbers.length > 0));
-  const isKatilKimStarted = room.gameType === 'Katil Kim' && room.katilKimState && room.katilKimState.phase !== 'waiting';
-  const isBattleshipStarted = room.gameType === 'Amiral Batti' && room.status === 'playing';
-  const isSesliPistStarted = room.gameType === 'Sesli Pist' && room.sesliPistState?.status === 'playing';
-  const isTriviaStarted = room.gameType === 'Bilgi Yarisi' && room.triviaState && room.triviaState.stage !== 'waiting';
-  const isKingdomBattleStarted = room.gameType === 'Krallik Savaslari' && room.kingdomBattleState && room.kingdomBattleState.phase !== 'waiting' && room.kingdomBattleState.phase !== 'game_finished';
-  const isGameStarted = isTombalaStarted || isKatilKimStarted || isBattleshipStarted || isSesliPistStarted || isTriviaStarted || isKingdomBattleStarted;
+  const isTombalaStarted = room.gameType === 'Tombala' && (!!room.tombalaState?.isPlaying || ((room.tombalaState?.drawnNumbers?.length || 0) > 0) || room.status === 'playing');
+  const isKatilKimStarted = room.gameType === 'Katil Kim' && (!!room.katilKimState && room.katilKimState.phase !== 'waiting' || room.status === 'playing');
+  const isBattleshipStarted = room.gameType === 'Amiral Batti' && (room.status === 'playing' || !!room.battleshipState);
+  const isSesliPistStarted = room.gameType === 'Sesli Pist' && (room.status === 'playing' || (!!room.sesliPistState && room.sesliPistState.status !== 'waiting'));
+  const isTriviaStarted = room.gameType === 'Bilgi Yarisi' && (room.status === 'playing' || (!!room.triviaState && room.triviaState.stage !== 'waiting'));
+  const isTwentyOneStarted = room.gameType === '21 (Blackjack)' && (room.status === 'playing' || !!room.twentyOneState);
+  const isKingdomBattleStarted = room.gameType === 'Krallik Savaslari' && (room.status === 'playing' || (!!room.kingdomBattleState && room.kingdomBattleState.phase !== 'waiting'));
+  const isFarmStarted = room.gameType === 'Bereketli Ciftlik' && (room.status === 'playing' || (!!room.farmState && room.farmState.phase !== 'waiting'));
+  const isGenericPlaying = room.status === 'playing';
+
+  const isGameStarted = isTombalaStarted || isKatilKimStarted || isBattleshipStarted || isSesliPistStarted || isTriviaStarted || isTwentyOneStarted || isKingdomBattleStarted || isFarmStarted || isGenericPlaying;
 
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">

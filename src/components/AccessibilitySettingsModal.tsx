@@ -85,7 +85,12 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
     setLocalTtsEnabled(enabled);
     setTtsEnabled(enabled);
     triggerHaptic('medium');
-    announce(enabled ? 'Sesli anlatım ve ekran okuyucu açıldı.' : 'Sesli anlatım kapatıldı.', 'assertive');
+    announce(
+      enabled
+        ? 'Dahili konuşma motoru açıldı.'
+        : 'Dahili konuşma motoru kapatıldı. Bildirimler TalkBack ve VoiceOver ekran okuyucunuzla doğrudan seslendirilecektir.',
+      'assertive'
+    );
   };
 
   const handleRateChange = (newRate: number, announceChange: boolean = false) => {
@@ -220,27 +225,32 @@ export const AccessibilitySettingsModal: React.FC<AccessibilitySettingsModalProp
         {/* Content Controls */}
         <div className="space-y-5">
           {/* Main TTS Toggle */}
-          <div className="p-4 bg-neutral-950/80 rounded-2xl border border-white/5 flex items-center justify-between">
-            <div className="space-y-1">
-              <span className="font-bold text-sm text-white flex items-center gap-2">
+          <div className="p-4 bg-neutral-950/80 rounded-2xl border border-white/5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 pr-2">
+              <div className="flex items-center gap-2">
                 <Volume2 size={16} className="text-emerald-400" />
-                Sesli Anlatım & Ekran Okuyucu
-              </span>
-              <span className="text-xs text-neutral-400 block">
-                Oyun hamleleri, sıralar ve kart durumları Türkçe seslendirilir.
-              </span>
+                <span className="font-bold text-sm text-white">Dahili Konuşma Motoru (TTS)</span>
+                <span className="text-[10px] uppercase font-bold tracking-wider px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
+                  TalkBack / VoiceOver
+                </span>
+              </div>
+              <p className="text-xs text-neutral-400 leading-relaxed">
+                Android TalkBack ve Apple VoiceOver kullanıcıları için <strong>KAPALI</strong> olması önerilir. Ekran okuyucular tüm hamleleri, zarları ve bildirimleri doğrudan okur. Ekran okuyucu kullanmıyorsanız bu motoru açabilirsiniz.
+              </p>
             </div>
             <button
               type="button"
               onClick={() => handleTtsToggle(!ttsEnabled)}
-              className={`px-4 py-2 rounded-xl font-black text-xs flex items-center gap-1.5 transition-colors focus:ring-2 focus:ring-emerald-400 ${
-                ttsEnabled ? 'bg-emerald-500 text-black shadow-lg shadow-emerald-900/40' : 'bg-neutral-800 text-neutral-400'
+              className={`px-4 py-2.5 rounded-xl font-bold text-xs flex items-center justify-center gap-2 transition-all shrink-0 focus:ring-2 focus:ring-emerald-400 ${
+                ttsEnabled 
+                  ? 'bg-amber-500 text-black shadow-lg shadow-amber-900/30' 
+                  : 'bg-emerald-600/20 text-emerald-300 border border-emerald-500/30 hover:bg-emerald-600/30'
               }`}
               aria-pressed={ttsEnabled}
-              aria-label={`Sesli Anlatım: ${ttsEnabled ? 'Açık' : 'Kapalı'}`}
+              aria-label={`Dahili Konuşma Motoru: ${ttsEnabled ? 'Açık' : 'Kapalı (TalkBack ve VoiceOver etkin)'}`}
             >
               {ttsEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
-              <span>{ttsEnabled ? 'AÇIK' : 'KAPALI'}</span>
+              <span>{ttsEnabled ? 'TTS: AÇIK' : 'TTS: KAPALI (Ekran Okuyucu)'}</span>
             </button>
           </div>
 

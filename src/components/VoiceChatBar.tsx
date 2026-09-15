@@ -49,9 +49,53 @@ const ICE_SERVERS: RTCConfiguration = {
     { urls: 'stun:stun3.l.google.com:19302' },
     { urls: 'stun:stun4.l.google.com:19302' },
     { urls: 'stun:stun.services.mozilla.com' },
-    { urls: 'stun:global.stun.twilio.com:3478' }
+    { urls: 'stun:global.stun.twilio.com:3478' },
+    { urls: 'stun:stun.nextcloud.com:443' }
   ],
   iceCandidatePoolSize: 10
+};
+
+// Dedicated Shared Audio Context Manager for Apple (Safari/iOS) & Android
+let sharedAudioContext: AudioContext | null = null;
+
+export const getSharedAudioContext = (): AudioContext | null => {
+  try {
+    if (!sharedAudioContext || sharedAudioContext.state === 'closed') {
+      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
+      if (AudioCtx) {
+        sharedAudioContext = new AudioCtx();
+      }
+    }
+    if (sharedAudioContext && sharedAudioContext.state === 'suspended') {
+      sharedAudioContext.resume().catch(() => {});
+    }
+    return sharedAudioContext;
+  } catch (e) {
+    console.warn('Unable to get shared AudioContext:', e);
+    return null;
+  }
+};
+
+// Immediate synchronous user gesture unlock for Apple WebKit audio policies
+export const unlockAudioSystem = () => {
+  try {
+    const ctx = getSharedAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+    // Play a tiny silent buffer to warm up iOS WebKit audio hardware
+    if (ctx && ctx.state === 'running') {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001; // virtually silent
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(0);
+      osc.stop(ctx.currentTime + 0.05);
+    }
+  } catch (e) {
+    console.warn('Audio unlock warning:', e);
+  }
 };
 
 // Dedicated Remote Audio Element Component to guarantee DOM attachment, WebAudio unlock and robust playback
@@ -66,22 +110,29 @@ const RemoteAudioPlayer: React.FC<{
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const analyserRef = useRef<AnalyserNode | null>(null);
   const animFrameRef = useRef<number | null>(null);
+  const sourceNodeRef = useRef<MediaStreamAudioSourceNode | null>(null);
 
-  // Setup Audio Analysis for incoming remote voice to detect speaking
+  // Setup Audio Analysis for incoming remote voice using the SINGLE shared AudioContext
   useEffect(() => {
-    let ctx: AudioContext | null = null;
+    if (!stream || stream.getAudioTracks().length === 0) {
+      onSpeakingChange?.(peerId, false);
+      return;
+    }
+
     try {
-      const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-      if (AudioCtx && stream && stream.getAudioTracks().length > 0) {
-        ctx = new AudioCtx();
+      const ctx = getSharedAudioContext();
+      if (ctx) {
         if (ctx.state === 'suspended') {
           ctx.resume().catch(() => {});
         }
         const source = ctx.createMediaStreamSource(stream);
+        sourceNodeRef.current = source;
+
         const analyser = ctx.createAnalyser();
-        analyser.fftSize = 256;
+        analyser.fftSize = 128;
         analyser.smoothingTimeConstant = 0.3;
         source.connect(analyser);
+        // Note: Do NOT connect analyser to ctx.destination as the HTML <audio> element handles actual sound playback
         analyserRef.current = analyser;
 
         const dataArray = new Uint8Array(analyser.frequencyBinCount);
@@ -92,7 +143,7 @@ const RemoteAudioPlayer: React.FC<{
           for (let i = 0; i < dataArray.length; i++) {
             sum += dataArray[i];
           }
-          const avg = sum / dataArray.length;
+          const avg = sum / (dataArray.length || 1);
           const speaking = avg > 14;
           onSpeakingChange?.(peerId, speaking);
           animFrameRef.current = requestAnimationFrame(checkVolume);
@@ -100,54 +151,85 @@ const RemoteAudioPlayer: React.FC<{
         checkVolume();
       }
     } catch (e) {
-      console.warn('Remote audio analyser error:', e);
+      console.warn('Remote audio analyser non-fatal error:', e);
     }
 
     return () => {
-      if (animFrameRef.current) cancelAnimationFrame(animFrameRef.current);
-      if (ctx && ctx.state !== 'closed') ctx.close().catch(() => {});
+      if (animFrameRef.current) {
+        cancelAnimationFrame(animFrameRef.current);
+        animFrameRef.current = null;
+      }
+      if (sourceNodeRef.current) {
+        try {
+          sourceNodeRef.current.disconnect();
+        } catch (e) {}
+        sourceNodeRef.current = null;
+      }
+      if (analyserRef.current) {
+        try {
+          analyserRef.current.disconnect();
+        } catch (e) {}
+        analyserRef.current = null;
+      }
       onSpeakingChange?.(peerId, false);
     };
   }, [peerId, stream, onSpeakingChange]);
 
   useEffect(() => {
-    if (audioRef.current && stream) {
-      if (audioRef.current.srcObject !== stream) {
-        audioRef.current.srcObject = stream;
-      }
-      const targetVol = isLocallyMuted ? 0 : Math.min(1, Math.max(0, volume / 100));
-      audioRef.current.volume = targetVol;
-      audioRef.current.muted = isDeafened || isLocallyMuted;
+    const audioEl = audioRef.current;
+    if (!audioEl || !stream) return;
 
+    if (audioEl.srcObject !== stream) {
+      audioEl.srcObject = stream;
+    }
+    
+    const targetVol = isLocallyMuted ? 0 : Math.min(1, Math.max(0, volume / 100));
+    audioEl.volume = targetVol;
+    audioEl.muted = isDeafened || isLocallyMuted;
+
+    const tryPlay = () => {
+      if (!audioRef.current) return;
       const playPromise = audioRef.current.play();
       if (playPromise !== undefined) {
         playPromise.catch((err) => {
-          console.warn(`Autoplay blocked for peer ${peerId}, adding interaction listener:`, err);
-          // Unlock on any user interaction anywhere on the window
+          // Autoplay blocked by iOS/Safari - unlock on any window touch/click
           const unlock = () => {
             if (audioRef.current) {
               audioRef.current.play().catch(() => {});
             }
             window.removeEventListener('click', unlock);
-            window.removeEventListener('keydown', unlock);
             window.removeEventListener('touchstart', unlock);
+            window.removeEventListener('keydown', unlock);
           };
           window.addEventListener('click', unlock, { once: true });
-          window.addEventListener('keydown', unlock, { once: true });
           window.addEventListener('touchstart', unlock, { once: true });
+          window.addEventListener('keydown', unlock, { once: true });
         });
       }
-    }
+    };
+
+    tryPlay();
+    audioEl.onloadedmetadata = tryPlay;
+    audioEl.oncanplay = tryPlay;
+
+    return () => {
+      audioEl.onloadedmetadata = null;
+      audioEl.oncanplay = null;
+    };
   }, [stream, volume, isLocallyMuted, isDeafened, peerId]);
 
   return (
-    <audio
-      ref={audioRef}
-      autoPlay
-      playsInline
-      className="hidden"
+    <div 
+      style={{ position: 'fixed', top: -9999, left: -9999, width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
       aria-hidden="true"
-    />
+    >
+      <audio
+        ref={audioRef}
+        autoPlay
+        playsInline
+        preload="auto"
+      />
+    </div>
   );
 };
 
@@ -276,10 +358,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
     const pc = new RTCPeerConnection(ICE_SERVERS);
     peerConnectionsRef.current[remotePeerId] = pc;
 
+    // Explicitly add audio transceiver to ensure bidirectional audio channels on Safari & Android
+    try {
+      pc.addTransceiver('audio', { direction: 'sendrecv' });
+    } catch (e) {}
+
     // Attach local audio tracks
     if (localStreamRef.current) {
       localStreamRef.current.getAudioTracks().forEach(track => {
-        pc.addTrack(track, localStreamRef.current!);
+        try {
+          pc.addTrack(track, localStreamRef.current!);
+        } catch (e) {}
       });
     }
 
@@ -297,17 +386,46 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       }
     };
 
-    // Remote Track received -> save stream to state
+    // Remote Track received -> save stream to state with Safari/Android fallback
     pc.ontrack = (event) => {
-      if (event.streams && event.streams[0]) {
-        const stream = event.streams[0];
-        setRemoteStreams(prev => ({ ...prev, [remotePeerId]: stream }));
+      let stream = event.streams && event.streams[0];
+      if (!stream && event.track) {
+        stream = new MediaStream([event.track]);
+      }
+      if (stream) {
+        const remoteStream = stream;
+        setRemoteStreams(prev => ({ ...prev, [remotePeerId]: remoteStream }));
+        
+        // Safari/iOS track unmute listener
+        event.track.onunmute = () => {
+          setRemoteStreams(prev => ({ ...prev, [remotePeerId]: remoteStream }));
+        };
       }
     };
 
     pc.oniceconnectionstatechange = () => {
       if (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected') {
         console.warn(`ICE connection state for ${remotePeerId}: ${pc.iceConnectionState}`);
+        // Auto-recover on mobile network handoff if still disconnected after 3 seconds
+        setTimeout(() => {
+          if (peerConnectionsRef.current[remotePeerId] === pc && (pc.iceConnectionState === 'failed' || pc.iceConnectionState === 'disconnected')) {
+            if (user.uid > remotePeerId && localStreamRef.current) {
+              pc.createOffer({ iceRestart: true, offerToReceiveAudio: true })
+                .then(offer => pc.setLocalDescription(offer).then(() => offer))
+                .then(offer => {
+                  addDoc(collection(db, 'rooms', roomId, 'voiceSignals'), {
+                    senderId: user.uid,
+                    targetId: remotePeerId,
+                    type: 'offer',
+                    data: JSON.stringify(offer),
+                    timestamp: serverTimestamp(),
+                    createdAtEpoch: Date.now()
+                  }).catch(() => {});
+                })
+                .catch(err => console.warn('ICE restart offer failed:', err));
+            }
+          }
+        }, 3000);
       }
     };
 
@@ -327,22 +445,24 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
   // Connect to Voice Channel
   const joinVoiceChannel = async () => {
     if (isConnected || isConnecting) return;
+    
+    // Unlock iOS Safari / Android AudioContext directly in the user interaction thread
+    unlockAudioSystem();
+
     setIsConnecting(true);
     setMicPermissionError(null);
     setConnectionStatusText('Mikrofon başlatılıyor...');
     sessionStartTimeRef.current = Date.now();
 
     try {
-      // 1. Get user media with fallback
+      // 1. Get user media with ideal mobile-friendly constraints
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            channelCount: 1,
-            sampleRate: 48000
+            echoCancellation: { ideal: true },
+            noiseSuppression: { ideal: true },
+            autoGainControl: { ideal: true }
           },
           video: false
         });
@@ -362,19 +482,17 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
         audioTrack.enabled = !isMuted && !isPushToTalk;
       }
 
-      // 2. Local Audio Analyzer for speaking detection & sync
+      // 2. Local Audio Analyzer for speaking detection & sync using shared AudioContext
       try {
-        const AudioCtx = window.AudioContext || (window as any).webkitAudioContext;
-        if (AudioCtx) {
-          const ctx = new AudioCtx();
-          audioContextRef.current = ctx;
+        const ctx = getSharedAudioContext();
+        if (ctx) {
           if (ctx.state === 'suspended') {
             ctx.resume().catch(() => {});
           }
 
           const source = ctx.createMediaStreamSource(stream);
           const analyser = ctx.createAnalyser();
-          analyser.fftSize = 256;
+          analyser.fftSize = 128;
           analyser.smoothingTimeConstant = 0.4;
           source.connect(analyser);
           analyserRef.current = analyser;
@@ -387,7 +505,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
             for (let i = 0; i < dataArray.length; i++) {
               sum += dataArray[i];
             }
-            const average = sum / dataArray.length;
+            const average = sum / (dataArray.length || 1);
             setLocalMicLevel(Math.min(100, Math.round((average / 128) * 100)));
             const threshold = voiceSensitivityRef.current || 14;
             const isTrackEnabled = audioTrack ? audioTrack.enabled : false;
@@ -436,9 +554,10 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       setIsConnecting(false);
       setIsConnected(false);
       setConnectionStatusText('');
-      const errMsg = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError'
-        ? 'Mikrofon izni verilmedi. Lütfen uygulama veya tarayıcı ayarlarından mikrofona izin verip "Tekrar Dene"ye basın.'
-        : 'Mikrofon başlatılamadı: ' + (err.message || 'Bilinmeyen hata');
+      const isPermissionDenied = err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError';
+      const errMsg = isPermissionDenied
+        ? 'Mikrofon izni verilmedi. Apple (iOS Safari) veya Android cihazınızda adres çubuğundaki kilit / "aA" simgesine basıp Mikrofona "İzin Ver" dedikten sonra "Tekrar Dene"ye basın.'
+        : 'Mikrofon başlatılamadı: ' + (err.message || 'Bilinmeyen cihaz hatası');
       setMicPermissionError(errMsg);
       globalAnnounce(errMsg, 'assertive');
     }
@@ -735,7 +854,25 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
 
           try {
             if (signal.type === 'offer') {
+              const isPolite = user.uid < signal.senderId;
               const offerDesc: RTCSessionDescriptionInit = JSON.parse(signal.data);
+
+              // Handle glare / collision on simultaneous offers
+              const isCollision = pc.signalingState !== 'stable' || (pc.connectionState === 'connecting' && !isPolite);
+              if (isCollision) {
+                if (!isPolite) {
+                  // Impolite peer ignores colliding incoming offer
+                  deleteDoc(change.doc.ref).catch(() => {});
+                  return;
+                }
+                // Polite peer rolls back local offer to accept incoming offer
+                try {
+                  await pc.setRemoteDescription({ type: 'rollback' } as any);
+                } catch (rbErr) {
+                  console.warn('Rollback non-fatal warning:', rbErr);
+                }
+              }
+
               await pc.setRemoteDescription(new RTCSessionDescription(offerDesc));
 
               // Flush any ICE candidates that arrived before offer description
@@ -765,7 +902,7 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                 try {
                   await pc.addIceCandidate(new RTCIceCandidate(candidateInit));
                 } catch (candErr) {
-                  console.warn('Direct addIceCandidate failed:', candErr);
+                  console.warn('Direct addIceCandidate non-fatal error:', candErr);
                 }
               } else {
                 // Buffer candidate until remote description is set
@@ -810,6 +947,21 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
       return { ...prev, [peerId]: isSpeaking };
     });
   }, []);
+
+  // Auto-recover voice connections when device reconnects to internet
+  useEffect(() => {
+    const handleOnline = () => {
+      if (isConnected) {
+        console.log('Network online detected, refreshing voice connections...');
+        refreshVoiceConnections();
+      }
+    };
+
+    window.addEventListener('online', handleOnline);
+    return () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [isConnected, refreshVoiceConnections]);
 
   // Cleanup on unmount
   useEffect(() => {
@@ -929,12 +1081,12 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                     ? 'bg-emerald-500 text-slate-950 font-bold shadow-lg shadow-emerald-500/30'
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                 }`}
-                title="Mikrofonu Aç/Kapat (Kısayol: M)"
-                aria-label={isMuted ? 'Mikrofon kapalı, açmak için tıkla (Kısayol M)' : 'Mikrofon açık, kapatmak için tıkla (Kısayol M)'}
+                title="Mikrofonu Aç/Kapat"
+                aria-label={isMuted ? 'Mikrofon kapalı, açmak için tıkla' : 'Mikrofon açık, kapatmak için tıkla'}
                 aria-pressed={!isMuted}
               >
                 {isMuted ? <MicOff className="w-4 h-4 text-rose-400" /> : <Mic className="w-4 h-4" />}
-                <span className="hidden xs:inline">{isMuted ? 'Sessiz (M)' : 'Mikrofon Açık (M)'}</span>
+                <span className="hidden xs:inline">{isMuted ? 'Sessiz' : 'Mikrofon Açık'}</span>
               </button>
 
               {/* Push To Talk Button */}
@@ -966,12 +1118,12 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                     ? 'bg-rose-500/20 text-rose-300 border border-rose-500/40 hover:bg-rose-500/30' 
                     : 'bg-slate-800 hover:bg-slate-700 text-slate-200 border border-slate-700'
                 }`}
-                title="Kulaklığı Sağırlaştır / Aç (Kısayol: D)"
-                aria-label={isDeafened ? 'Kulaklık sağırlaştırıldı, açmak için tıkla (Kısayol D)' : 'Kulaklık açık, sağırlaştırmak için tıkla (Kısayol D)'}
+                title="Kulaklığı Kapat / Aç"
+                aria-label={isDeafened ? 'Kulaklık kapalı, açmak için tıkla' : 'Kulaklık açık, kapatmak için tıkla'}
                 aria-pressed={isDeafened}
               >
                 {isDeafened ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Headphones className="w-4 h-4" />}
-                <span className="hidden md:inline">{isDeafened ? 'Sağır (D)' : 'Kulaklık (D)'}</span>
+                <span className="hidden md:inline">{isDeafened ? 'Sağır' : 'Kulaklık'}</span>
               </button>
 
               {/* Quick Refresh Connection */}
@@ -1212,12 +1364,12 @@ export const VoiceChatBar: React.FC<VoiceChatBarProps> = ({ roomId, roomName, us
                         const track = localStreamRef.current.getAudioTracks()[0];
                         if (track) track.enabled = false;
                       }
-                      globalAnnounce('Bas-Konuş modu seçildi. T veya Boşluk tuşuna basılı tutarak konuşabilirsiniz.', 'polite');
+                      globalAnnounce('Bas-Konuş modu seçildi.', 'polite');
                     }}
                     className="accent-indigo-500"
                   />
                   <span>
-                    <strong className="text-slate-200">Bas-Konuş (Push-to-Talk)</strong> - <kbd className="px-1 py-0.5 bg-slate-900 rounded border border-slate-700">T</kbd> veya <kbd className="px-1 py-0.5 bg-slate-900 rounded border border-slate-700">Boşluk</kbd> tuşuna basılı tuttuğunuzda konuşun.
+                    <strong className="text-slate-200">Bas-Konuş (Push-to-Talk)</strong> - Butona veya konuşma tuşuna basılı tutarak konuşun.
                   </span>
                 </label>
               </div>

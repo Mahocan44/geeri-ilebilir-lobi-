@@ -16,6 +16,7 @@ import {
   Coins, 
   ShieldAlert, 
   Sprout,
+  Brain,
   Play,
   Lock,
   ChevronRight,
@@ -158,6 +159,32 @@ const GAME_DEFINITIONS: GameDefinition[] = [
     badge: 'Yönetim',
     minPlayers: 1,
     maxPlayers: 6
+  },
+  {
+    type: 'Hafiza Oyunu',
+    title: 'Hafıza & Ses Düellosu',
+    category: 'party',
+    description: 'Enstrüman seslerini, hayvanları ve ritim zincirlerini aklında tutarak eşleştir.',
+    icon: <Brain size={28} className="text-purple-400" />,
+    accentColor: 'text-purple-400',
+    bgColor: 'bg-purple-950/40',
+    borderColor: 'border-purple-500/30',
+    badge: 'Hafıza & Ses',
+    minPlayers: 1,
+    maxPlayers: 8
+  },
+  {
+    type: 'Karanlik Masa',
+    title: 'Karanlık Masa: Cinayet Büro',
+    category: 'strategy',
+    description: 'İki oyunculu co-op polisiye: Saha Dedektifi olay yerini ve şüphelileri tarar, Kriminal Analist laboratuvar ve arşivi yönetir.',
+    icon: <ShieldAlert size={28} className="text-amber-400" />,
+    accentColor: 'text-amber-400',
+    bgColor: 'bg-amber-950/40',
+    borderColor: 'border-amber-500/30',
+    badge: 'Co-op Polisiye',
+    minPlayers: 2,
+    maxPlayers: 2
   }
 ];
 
@@ -182,13 +209,13 @@ export const MobileLobbyHub: React.FC<MobileLobbyHubProps> = ({
 
   const handleCreateRoom = (gameType?: GameType) => {
     triggerHaptic('medium');
-    soundEffects.playCardFlip();
+    soundEffects.playUiClick();
     onOpenCreateRoomModal(gameType);
   };
 
   const handleJoin = (room: Room) => {
     triggerHaptic('medium');
-    soundEffects.playCardFlip();
+    soundEffects.playUiClick();
     announce(`${room.name} odasına katılınıyor...`, 'polite');
     onJoinRoom(room);
   };

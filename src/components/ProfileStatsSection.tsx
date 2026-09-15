@@ -357,7 +357,7 @@ export const ProfileStatsSection: React.FC<ProfileStatsSectionProps> = ({ stats,
             aria-labelledby="tab-breakdown"
             className="grid grid-cols-1 md:grid-cols-2 gap-4"
           >
-            {summary.gameStatsList.map((stat) => (
+            {(summary.gameStatsList || []).map((stat) => (
               <div 
                 key={stat.gameType}
                 className="bg-neutral-950/70 border border-white/5 rounded-2xl p-5 space-y-4 hover:border-white/10 transition-all"
@@ -421,7 +421,7 @@ export const ProfileStatsSection: React.FC<ProfileStatsSectionProps> = ({ stats,
             aria-labelledby="tab-achievements"
             className="grid grid-cols-1 sm:grid-cols-2 gap-3.5"
           >
-            {summary.achievements.map((ach) => (
+            {(summary.achievements || []).map((ach) => (
               <div 
                 key={ach.id}
                 className={`p-4 rounded-2xl border transition-all flex items-start gap-3.5 ${

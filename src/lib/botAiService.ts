@@ -6,9 +6,12 @@ import { getTtsEnabled, getSpeechVolume } from './announcer';
 export interface BotCommentRequest {
   botName: string;
   gameType: string;
-  situation: string; // e.g., "Sıra bende, hız kartı oynuyorum", "Oyuncu pişti yaptı", "21'de patladı", "Chat mesajı: Selam botlar"
+  situation: string; // e.g., "Kendi sıramda hız kartı oynadım", "Oyuncu pişti yaptı", "21'de patladım"
   userMessage?: string;
-  activePlayerName?: string;
+  actorName?: string; // Who performed this action
+  actorType?: 'bot_itself' | 'human_player' | 'other_player';
+  humanPlayerName?: string; // The human player in the room / chat
+  activePlayerName?: string; // Backwards compatibility
   gameContext?: Record<string, any>;
 }
 
@@ -23,9 +26,26 @@ export const subscribeBotSpeaking = (listener: BotSpeakingListener) => {
   };
 };
 
-const notifyBotSpeaking = (botName: string, isSpeaking: boolean) => {
+export const notifyBotSpeaking = (botName: string, isSpeaking: boolean) => {
   botSpeakingListeners.forEach(fn => {
     try { fn(botName, isSpeaking); } catch (e) { console.error(e); }
+  });
+};
+
+// Global typing state to trigger in-game typing bubbles
+type BotTypingListener = (botName: string, isTyping: boolean) => void;
+const botTypingListeners: Set<BotTypingListener> = new Set();
+
+export const subscribeBotTyping = (listener: BotTypingListener) => {
+  botTypingListeners.add(listener);
+  return () => {
+    botTypingListeners.delete(listener);
+  };
+};
+
+export const notifyBotTyping = (botName: string, isTyping: boolean) => {
+  botTypingListeners.forEach(fn => {
+    try { fn(botName, isTyping); } catch (e) { console.error(e); }
   });
 };
 
@@ -44,6 +64,10 @@ export async function requestBotAIComment(req: BotCommentRequest): Promise<strin
   }
   lastCommentTimeMap[req.botName] = now;
 
+  if (isDirectMessage) {
+    notifyBotTyping(personality.name, true);
+  }
+
   try {
     const response = await fetch('/api/bot-comment', {
       method: 'POST',
@@ -57,7 +81,10 @@ export async function requestBotAIComment(req: BotCommentRequest): Promise<strin
         gameType: req.gameType,
         situation: req.situation,
         userMessage: req.userMessage,
-        activePlayerName: req.activePlayerName,
+        actorName: req.actorName || (req.actorType === 'bot_itself' ? personality.name : req.humanPlayerName),
+        actorType: req.actorType || (req.userMessage ? 'human_player' : 'bot_itself'),
+        humanPlayerName: req.humanPlayerName || req.activePlayerName || 'Oyuncu',
+        activePlayerName: req.activePlayerName || req.humanPlayerName || 'Oyuncu',
         gameContext: req.gameContext
       })
     });
@@ -73,20 +100,54 @@ export async function requestBotAIComment(req: BotCommentRequest): Promise<strin
     }
   } catch (error) {
     console.warn('Bot AI request failed:', error);
+  } finally {
+    if (isDirectMessage) {
+      notifyBotTyping(personality.name, false);
+    }
   }
 
   return null;
 }
 
-// Speak as a specific bot character using custom pitch and rate
+// Speak as a specific bot character using custom pitch and rate with Native Android TTS & Web Speech API support
 export function speakAsBot(botName: string, text: string) {
-  if (!text || !text.trim()) return;
-  if (!getTtsEnabled() || !('speechSynthesis' in window)) return;
+  if (!text || !text.trim() || typeof window === 'undefined') return;
+  if (!getTtsEnabled()) return;
 
   const personality = getBotPersonality(botName);
+  // Strip emojis, dice, robot and symbol chars for clean screen reader & TTS pronunciation
+  const cleanText = text
+    .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
+    .replace(/🤖|🎲|🔥|💬|👑|🎙️|⭐|✨|⚔️|🏰/g, '')
+    .trim();
+
+  if (!cleanText) return;
+
+  // 1. Android Native TTS Bridge (if running inside Android APK)
+  if (window.AndroidTTS && typeof window.AndroidTTS.speak === 'function') {
+    try {
+      notifyBotSpeaking(botName, true);
+      window.AndroidTTS.speak(cleanText, personality.rate, personality.pitch, false);
+      const estDurationMs = Math.max(1200, cleanText.length * 65);
+      setTimeout(() => {
+        notifyBotSpeaking(botName, false);
+      }, estDurationMs);
+      return;
+    } catch (e) {
+      console.warn('Android Native TTS in speakAsBot failed, falling back to Web Speech:', e);
+    }
+  }
+
+  // 2. Web Speech API (Browser & WebView fallback)
+  if (!('speechSynthesis' in window)) return;
 
   try {
-    const utterance = new SpeechSynthesisUtterance(text);
+    // Unpause if suspended in mobile browsers
+    if (window.speechSynthesis.paused) {
+      window.speechSynthesis.resume();
+    }
+
+    const utterance = new SpeechSynthesisUtterance(cleanText);
     utterance.rate = personality.rate;
     utterance.pitch = personality.pitch;
     utterance.volume = getSpeechVolume();

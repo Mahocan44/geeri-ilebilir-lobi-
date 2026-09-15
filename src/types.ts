@@ -1,4 +1,6 @@
-export type GameType = 'Genel' | 'Tombala' | 'Katil Kim' | 'Amiral Batti' | 'Sesli Pist' | 'Bilgi Yarisi' | '21 (Blackjack)' | 'Krallik Savaslari' | 'Bereketli Ciftlik';
+import { KaranlikMasaGameState } from './types/karanlikMasaTypes';
+
+export type GameType = 'Genel' | 'Tombala' | 'Katil Kim' | 'Amiral Batti' | 'Sesli Pist' | 'Bilgi Yarisi' | '21 (Blackjack)' | 'Krallik Savaslari' | 'Bereketli Ciftlik' | 'Hafiza Oyunu' | 'Karanlik Masa';
 
 export interface GameTypeStats {
   played: number;
@@ -26,6 +28,8 @@ export interface UserStats {
     '21 (Blackjack)': GameTypeStats;
     'Krallik Savaslari'?: GameTypeStats;
     'Bereketli Ciftlik'?: GameTypeStats;
+    'Hafiza Oyunu'?: GameTypeStats;
+    'Karanlik Masa'?: GameTypeStats;
     [key: string]: GameTypeStats | undefined;
   };
   recentHistory?: RecentGameRecord[];
@@ -354,6 +358,64 @@ export interface FarmState {
   winnerScore?: number | null;
 }
 
+export type MemoryTheme = 'music' | 'animals' | 'vehicles' | 'nature';
+export type MemoryGridSize = '4x3' | '4x4' | '6x4';
+export type MemoryGameMode = 'classic_pairs' | 'sound_sequence';
+export type SequenceSoundPalette = 'piano' | 'drums' | 'retro_arcade' | 'nature_chimes';
+export type SequencePadCount = 4 | 6;
+
+export interface MemoryCard {
+  id: string;
+  pairId: string;
+  name: string;
+  category: MemoryTheme;
+  iconName: string;
+  soundType: string;
+  soundPitch?: number;
+  isFlipped: boolean;
+  isMatched: boolean;
+  matchedBy?: string | null;
+  row: number;
+  col: number;
+  index: number;
+  specialEffect?: 'double_points' | 'extra_turn' | 'steal_point' | null;
+}
+
+export interface MemoryPlayerState {
+  id: string;
+  displayName: string;
+  score: number;
+  matchesCount: number;
+  comboCount: number;
+  lives?: number; // for sound sequence mode
+  replaysLeft?: number; // for replay joker in sound sequence mode
+  isEliminated?: boolean;
+  isBot?: boolean;
+}
+
+export interface MemoryGameState {
+  mode: MemoryGameMode;
+  theme: MemoryTheme;
+  gridSize: MemoryGridSize;
+  sequencePalette?: SequenceSoundPalette;
+  sequencePadCount?: SequencePadCount;
+  sequenceSpeedMs?: number;
+  stage: 'waiting' | 'turn_first_card' | 'turn_second_card' | 'evaluating' | 'sequence_playback' | 'sequence_input' | 'game_finished';
+  activePlayerId: string | null;
+  turnOrder: string[];
+  cards: MemoryCard[];
+  selectedCardIds: string[];
+  players: Record<string, MemoryPlayerState>;
+  sequence?: number[]; // for sequence mode
+  currentSequenceStep?: number;
+  turnTimeRemaining?: number;
+  logs: string[];
+  winnerId?: string | null;
+  winnerName?: string | null;
+  winnerScore?: number | null;
+  lastActionSummary?: string | null;
+}
+
 export interface Room {
   id: string;
   name: string;
@@ -361,6 +423,8 @@ export interface Room {
   createdBy: string;
   creatorName: string;
   createdAt: any;
+  createdAtEpoch?: number;
+  lastActiveAt?: number;
   status: 'waiting' | 'playing' | 'finished';
   players: string[];
   botIds?: string[];
@@ -373,6 +437,8 @@ export interface Room {
   twentyOneState?: TwentyOneState;
   kingdomBattleState?: KingdomBattleState;
   farmState?: FarmState;
+  memoryGameState?: MemoryGameState;
+  karanlikMasaState?: KaranlikMasaGameState;
 }
 
 export interface Message {

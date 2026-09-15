@@ -11,12 +11,15 @@ declare global {
   }
 }
 
-let isTtsEnabled = localStorage.getItem('tts_enabled') !== 'false';
+// Built-in speech synthesis (Web Speech / Android TTS) is FALSE by default
+// so blind and visually impaired users using TalkBack (Android), VoiceOver (iOS/Apple),
+// NVDA, or JAWS do NOT experience annoying overlapping double voices!
+let isTtsEnabled = localStorage.getItem('tts_enabled') === 'true';
 let speechRate = parseFloat(localStorage.getItem('tts_rate') || '1.1');
 let speechVolume = parseFloat(localStorage.getItem('tts_volume') || '1.0');
 let speechPitch = parseFloat(localStorage.getItem('tts_pitch') || '1.0');
 let selectedVoiceURI = localStorage.getItem('tts_voice_uri') || '';
-let chatTtsEnabled = localStorage.getItem('tts_chat_enabled') !== 'false';
+let chatTtsEnabled = localStorage.getItem('tts_chat_enabled') === 'true';
 
 type SettingsChangeListener = () => void;
 const listeners: Set<SettingsChangeListener> = new Set();
@@ -179,76 +182,60 @@ export const speak = (text: string, interrupt: boolean = true) => {
 };
 
 let announcementSeq = 0;
+let assertiveNodeIndex = 0;
+let politeNodeIndex = 0;
 
 export const announce = (
   message: string,
   assertiveness: 'polite' | 'assertive' = 'assertive',
-  enableTts: boolean = true
+  enableTts?: boolean
 ) => {
   if (!message || !message.trim() || typeof document === 'undefined') return;
 
   const trimmed = message.trim();
 
-  // 1. Update persistent DOM ARIA-live regions for Screen Readers (NVDA, JAWS, VoiceOver, TalkBack)
-  let politeDiv = document.getElementById('a11y-live-polite');
-  let assertiveDiv = document.getElementById('a11y-live-assertive');
-  
-  if (!politeDiv || !assertiveDiv) {
-    const containerId = 'a11y-announcer-container';
-    let container = document.getElementById(containerId);
-    if (!container) {
-      container = document.createElement('div');
-      container.id = containerId;
-      container.setAttribute('aria-hidden', 'false');
-      Object.assign(container.style, {
-        position: 'absolute',
-        width: '1px',
-        height: '1px',
-        padding: '0',
-        margin: '-1px',
-        overflow: 'hidden',
-        clip: 'rect(0, 0, 0, 0)',
-        whiteSpace: 'nowrap',
-        border: '0',
-      });
-      document.body.appendChild(container);
-    }
+  // 1. Update persistent alternating DOM ARIA-live regions for Screen Readers (TalkBack, VoiceOver, NVDA, JAWS)
+  announcementSeq++;
+  // Alternating zero-width space guarantees that repeating identical messages trigger TalkBack & VoiceOver speech
+  const zws = '\u200B'.repeat(announcementSeq % 3);
+  const payload = `${trimmed}${zws}`;
 
-    if (!politeDiv) {
-      politeDiv = document.createElement('div');
-      politeDiv.id = 'a11y-live-polite';
-      politeDiv.setAttribute('role', 'status');
-      politeDiv.setAttribute('aria-live', 'polite');
-      politeDiv.setAttribute('aria-atomic', 'true');
-      container.appendChild(politeDiv);
-    }
+  if (assertiveness === 'assertive') {
+    assertiveNodeIndex = (assertiveNodeIndex % 2) + 1;
+    const activeNode = document.getElementById(`a11y-live-assertive-${assertiveNodeIndex}`);
+    const inactiveNode = document.getElementById(`a11y-live-assertive-${assertiveNodeIndex === 1 ? 2 : 1}`);
+    const fallbackNode = document.getElementById('a11y-live-assertive');
 
-    if (!assertiveDiv) {
-      assertiveDiv = document.createElement('div');
-      assertiveDiv.id = 'a11y-live-assertive';
-      assertiveDiv.setAttribute('role', 'alert');
-      assertiveDiv.setAttribute('aria-live', 'assertive');
-      assertiveDiv.setAttribute('aria-atomic', 'true');
-      container.appendChild(assertiveDiv);
+    if (activeNode) {
+      activeNode.textContent = payload;
+      if (inactiveNode) inactiveNode.textContent = '';
+    } else if (fallbackNode) {
+      fallbackNode.textContent = '';
+      setTimeout(() => {
+        fallbackNode.textContent = payload;
+      }, 20);
+    }
+  } else {
+    politeNodeIndex = (politeNodeIndex % 2) + 1;
+    const activeNode = document.getElementById(`a11y-live-polite-${politeNodeIndex}`);
+    const inactiveNode = document.getElementById(`a11y-live-polite-${politeNodeIndex === 1 ? 2 : 1}`);
+    const fallbackNode = document.getElementById('a11y-live-polite');
+
+    if (activeNode) {
+      activeNode.textContent = payload;
+      if (inactiveNode) inactiveNode.textContent = '';
+    } else if (fallbackNode) {
+      fallbackNode.textContent = '';
+      setTimeout(() => {
+        fallbackNode.textContent = payload;
+      }, 20);
     }
   }
 
-  const targetEl = assertiveness === 'assertive' ? assertiveDiv : politeDiv;
-
-  if (targetEl) {
-    announcementSeq++;
-    // Use invisible non-breaking space variation or fast refresh to force Screen Reader event
-    const payload = `${trimmed}`;
-    targetEl.textContent = '';
-    setTimeout(() => {
-      if (targetEl) {
-        targetEl.textContent = payload;
-      }
-    }, 15);
-  }
-
-  // 2. Also voice through Native Android TTS or Web Speech API if requested
-  if (enableTts) {
+  // 2. Built-in TTS voice output is ONLY activated if the user explicitly turned it ON in app settings.
+  // TalkBack (Android) and VoiceOver (Apple) read the ARIA live regions natively.
+  const shouldSpeak = enableTts !== undefined ? (enableTts && isTtsEnabled) : isTtsEnabled;
+  if (shouldSpeak) {
     speak(trimmed, assertiveness === 'assertive');
   }
 };

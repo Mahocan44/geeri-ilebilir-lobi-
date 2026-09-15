@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { db } from '../firebase';
-import { doc, updateDoc, arrayUnion, arrayRemove } from 'firebase/firestore';
+import { doc, updateDoc, arrayUnion, arrayRemove, collection, addDoc, serverTimestamp } from 'firebase/firestore';
 import { 
   Room, 
   UserProfile, 
@@ -11,8 +11,6 @@ import {
 } from '../types';
 import { 
   Play, 
-  Volume2, 
-  VolumeX, 
   HelpCircle, 
   Coins, 
   Swords, 
@@ -27,7 +25,7 @@ import {
   UserPlus,
   UserMinus
 } from 'lucide-react';
-import { announce, speak } from '../lib/announcer';
+import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { createStartingDeck, createMarketDeck } from '../lib/kingdomCards';
@@ -88,7 +86,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
   const isHost = room.createdBy === user.uid;
   const state = room.kingdomBattleState;
 
-  const [ttsActive, setTtsActive] = useState<boolean>(true);
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
   const [focusedHandIdx, setFocusedHandIdx] = useState<number>(0);
   const [focusedMarketIdx, setFocusedMarketIdx] = useState<number>(0);
@@ -96,27 +93,30 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
 
   const prevActivePlayerRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
-  const prevLogsRef = useRef<string[] | null>(null);
+  const prevLastActionRef = useRef<string | null>(null);
   const audioContextUnlocked = useRef<boolean>(false);
+  const userInitiatedFocusRef = useRef<boolean>(false);
   const pendingFocusHandIdxRef = useRef<number | null>(null);
   const pendingFocusMarketIdxRef = useRef<number | null>(null);
   const pendingFocusTargetRef = useRef<string | null>(null);
 
-  // Safe focus execution with requestAnimationFrame and microtask retries
+  // Safe focus execution with requestAnimationFrame - Apple VoiceOver & Safari friendly
   const focusElementWithRetry = useCallback((elementId: string, fallbackId?: string, attempt: number = 0) => {
     requestAnimationFrame(() => {
       const el = document.getElementById(elementId);
       if (el) {
-        el.focus({ preventScroll: true });
+        try {
+          el.focus({ preventScroll: true });
+        } catch (e) {}
       } else if (fallbackId) {
         const fallbackEl = document.getElementById(fallbackId);
         if (fallbackEl) {
-          fallbackEl.focus({ preventScroll: true });
-        } else if (attempt < 4) {
+          try {
+            fallbackEl.focus({ preventScroll: true });
+          } catch (e) {}
+        } else if (attempt < 3) {
           setTimeout(() => focusElementWithRetry(elementId, fallbackId, attempt + 1), 35 * (attempt + 1));
         }
-      } else if (attempt < 4) {
-        setTimeout(() => focusElementWithRetry(elementId, fallbackId, attempt + 1), 35 * (attempt + 1));
       }
     });
   }, []);
@@ -174,8 +174,23 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       return;
     }
     
-    const BOT_NAMES = ['Kraliyet Muhafızı', 'Büyücü Merlyn', 'Gölge Suikastçısı', 'Ejderha Süvarisi', 'Baron Valerius', 'Okçu Lyra', 'Şövalye Arthur'];
-    const randomName = BOT_NAMES[Math.floor(Math.random() * BOT_NAMES.length)];
+    const BOT_NAMES = [
+      'Ahmet Abi (Usta)',
+      'Can (Fırlama)',
+      'Zeynep (Stratejist)',
+      'Murat (Neşeli)',
+      'Derya (Bilge)',
+      'Büyücü Merlyn',
+      'Şövalye Arthur',
+      'Ejderha Süvarisi',
+      'Baron Valerius',
+      'Gölge Suikastçısı'
+    ];
+    // Pick a name not already used in current room
+    const currentBotNames = Object.values(room.botNames || {});
+    const availableNames = BOT_NAMES.filter(n => !currentBotNames.includes(n));
+    const pool = availableNames.length > 0 ? availableNames : BOT_NAMES;
+    const randomName = pool[Math.floor(Math.random() * pool.length)];
     const botId = `bot_${Math.random().toString(36).substr(2, 5)}`;
     
     try {
@@ -230,39 +245,20 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     if (!state) return;
 
     if (state.phase === 'turn_action' && state.activePlayerId && state.activePlayerId !== prevActivePlayerRef.current) {
-      const prevActiveId = prevActivePlayerRef.current;
       prevActivePlayerRef.current = state.activePlayerId;
       const player = state.players[state.activePlayerId];
-      const prevPlayer = prevActiveId ? state.players[prevActiveId] : null;
 
       if (state.activePlayerId === user.uid) {
         soundEffects.playMagicCast();
-        
-        let lastBotInfo = '';
-        if (state.lastActionSummary) {
-          lastBotInfo = `${state.lastActionSummary} `;
-        } else if (prevPlayer?.isBot && state.logs && state.logs.length > 0) {
-          lastBotInfo = `${state.logs[0]} `;
-        }
-
-        const fullAnnouncement = `${lastBotInfo}Sıra sizde! ${player?.hp || 50} Canınız, ${player?.gold || 0} Altın, ${player?.attack || 0} Saldırı, ${player?.hand?.length || 0} kartınız var.`;
+        const fullAnnouncement = `Sıra sizde! ${player?.hp || 50} Can, ${player?.gold || 0} Altın, ${player?.attack || 0} Saldırı, ${player?.hand?.length || 0} kartınız var.`;
         announce(fullAnnouncement, 'assertive');
-        if (ttsActive) {
-          speak(`${lastBotInfo}Sıra sizde.`);
-        }
       } else {
         soundEffects.playCardFlip();
         const isBot = player?.isBot;
         if (isBot) {
-          announce(`Sıra ${player?.displayName || 'Bot'}'da. Hamlesini düşünüyor...`, 'polite');
-          if (ttsActive) {
-            speak(`Sıra ${player?.displayName || 'Bot'}'da.`);
-          }
+          announce(`Sıra ${player?.displayName || 'Bot'}'da.`, 'polite');
         } else {
           announce(`Sıra ${player?.displayName || 'rakipte'}.`, 'polite');
-          if (ttsActive) {
-            speak(`Sıra ${player?.displayName || 'rakipte'}.`);
-          }
         }
       }
     }
@@ -272,7 +268,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       if (state.winnerId === user.uid) {
         soundEffects.playKingdomVictory();
         announce(`TEBRİKLER! Krallık Savaşını Kazandınız! Tüm rakipler elendi.`, 'assertive');
-        if (ttsActive) speak('Tebrikler! Krallık savaşını kazandınız.');
         recordUserGameResult(user.uid, 'Krallik Savaslari', true, `kingdom_${room.id}_${state.turnCount}`, room.name);
       } else {
         announce(`Oyun bitti! Kazanan: ${state.winnerName || 'Bilinmiyor'}.`, 'assertive');
@@ -280,70 +275,57 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       }
     }
     prevPhaseRef.current = state.phase;
-  }, [state, user.uid, ttsActive, room.id, room.name]);
+  }, [state, user.uid, room.id, room.name]);
 
-  // Opponent Action Voice & Screen Reader Announcer (Card plays, attacks, buys, tower collapses)
+  // Opponent Action Voice & Screen Reader Announcer - ONLY the single latest move
   useEffect(() => {
-    if (!state?.logs || state.logs.length === 0) return;
+    if (!state) return;
 
-    if (prevLogsRef.current === null) {
-      // First mount or initial game load: snapshot without re-announcing old logs
-      prevLogsRef.current = [...state.logs];
+    // We only announce when a new action summary arrives or top log changes
+    const currentAction = state.lastActionSummary || (state.logs && state.logs.length > 0 ? state.logs[0] : null);
+    if (!currentAction) return;
+
+    if (prevLastActionRef.current === null) {
+      // First mount: snapshot baseline without re-announcing old action
+      prevLastActionRef.current = currentAction;
       return;
     }
 
-    const prevLogs = prevLogsRef.current;
-    prevLogsRef.current = [...state.logs];
+    if (prevLastActionRef.current === currentAction) return;
+    prevLastActionRef.current = currentAction;
 
-    // Find newly added logs at top of state.logs
-    const newLogs: string[] = [];
-    for (const log of state.logs) {
-      if (prevLogs.includes(log)) break;
-      newLogs.push(log);
+    // Skip if action was executed by current player during their own turn
+    const isMyAction = myPlayer?.displayName && currentAction.includes(myPlayer.displayName) && state.activePlayerId === user.uid;
+    if (isMyAction) return;
+
+    // Clean emoji symbols for clear, natural speech output on VoiceOver / Screen Readers
+    const cleanText = currentAction
+      .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
+      .trim();
+
+    if (!cleanText) return;
+
+    // Trigger respective audio cues
+    if (cleanText.includes('oynadı') || cleanText.includes('kart') || cleanText.includes('sürdü')) {
+      soundEffects.playCardFlip();
+    } else if (cleanText.includes('kulesini yıktı') || cleanText.includes('yıkıldı')) {
+      soundEffects.playBuildingCollapse();
+    } else if (cleanText.includes('hasar vurdu') || cleanText.includes('saldırdı') || cleanText.includes('hasar')) {
+      soundEffects.playSwordAttack();
+    } else if (cleanText.includes('satın aldı')) {
+      soundEffects.playCoinBuy();
+    } else if (cleanText.includes('elendi')) {
+      soundEffects.playBust();
     }
 
-    if (newLogs.length === 0) return;
+    // Announce strictly the latest single move
+    announce(cleanText, 'polite');
+  }, [state?.lastActionSummary, state?.logs?.[0], myPlayer?.displayName, state?.activePlayerId, user.uid]);
 
-    // Process from oldest new log to newest new log
-    const logsToAnnounce = [...newLogs].reverse();
-    const cleanLogsList: string[] = [];
-
-    for (const rawLog of logsToAnnounce) {
-      // Skip if this action was taken by current user during their own turn
-      const isMyAction = myPlayer?.displayName && rawLog.includes(myPlayer.displayName) && state.activePlayerId === user.uid;
-      if (isMyAction) continue;
-
-      // Clean emoji symbols for clear, natural speech output
-      const cleanText = rawLog
-        .replace(/[\u{1F300}-\u{1F9FF}\u{2600}-\u{26FF}\u{2700}-\u{27BF}]/gu, '')
-        .trim();
-
-      if (!cleanText) continue;
-      cleanLogsList.push(cleanText);
-
-      // Trigger respective audio cues
-      if (rawLog.includes('oynadı') || rawLog.includes('kart') || rawLog.includes('sürdü')) {
-        soundEffects.playCardFlip();
-      } else if (rawLog.includes('kulesini yıktı') || rawLog.includes('yıkıldı')) {
-        soundEffects.playBuildingCollapse();
-      } else if (rawLog.includes('hasar vurdu') || rawLog.includes('saldırdı') || rawLog.includes('Vurdu')) {
-        soundEffects.playSwordAttack();
-      } else if (rawLog.includes('satın aldı')) {
-        soundEffects.playCoinBuy();
-      } else if (rawLog.includes('elendi')) {
-        soundEffects.playBust();
-      }
-    }
-
-    if (cleanLogsList.length > 0) {
-      const combinedAnnouncement = cleanLogsList.join('. ');
-      announce(combinedAnnouncement, 'polite');
-    }
-  }, [state?.logs, myPlayer?.displayName, state?.activePlayerId, user.uid, ttsActive]);
-
-  // Screen reader focus preservation: gracefully maintain focus on hand cards, market cards, or logical next actions
+  // Screen reader focus preservation: gracefully maintain focus ONLY when user themselves takes an action
   useEffect(() => {
-    if (!myPlayer) return;
+    if (!myPlayer || !userInitiatedFocusRef.current) return;
+    userInitiatedFocusRef.current = false;
 
     if (pendingFocusHandIdxRef.current !== null) {
       const targetIdx = pendingFocusHandIdxRef.current;
@@ -428,7 +410,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       return;
     }
 
-    const marketDeck = createMarketDeck();
+    const marketDeck = createMarketDeck(Math.max(3, playerList.length));
     const market = marketDeck.splice(0, 5);
 
     const initialPlayers: Record<string, KingdomPlayerState> = {};
@@ -528,6 +510,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
 
     // Accurately predict next focus index in hand or next logical button based on final hand size
     const nextIdx = Math.max(0, Math.min(cardIndex, updatedPlayer.hand.length - 1));
+    userInitiatedFocusRef.current = true;
     pendingFocusHandIdxRef.current = nextIdx;
     setFocusedHandIdx(nextIdx);
 
@@ -596,11 +579,14 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     }
 
     if (updatedPlayer.hand.length > 0) {
+      userInitiatedFocusRef.current = true;
       pendingFocusHandIdxRef.current = 0;
       setFocusedHandIdx(0);
     } else if (updatedAttack > 0) {
+      userInitiatedFocusRef.current = true;
       pendingFocusTargetRef.current = 'btn-attack-target';
     } else {
+      userInitiatedFocusRef.current = true;
       pendingFocusTargetRef.current = 'btn-end-turn';
     }
 
@@ -643,6 +629,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     }
 
     // Preserve market focus index so screen readers don't drop focus
+    userInitiatedFocusRef.current = true;
     pendingFocusMarketIdxRef.current = marketIndex;
     setFocusedMarketIdx(marketIndex);
 
@@ -651,11 +638,14 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     const newMarket = [...state.market];
     const newMarketDeck = [...state.marketDeck];
 
-    // Remove bought card and replace from deck if available
+    // Remove bought card and replace from deck (restock deck if empty so market never runs dry)
     newMarket.splice(marketIndex, 1);
-    if (newMarketDeck.length > 0) {
-      const nextMarketCard = newMarketDeck.shift();
-      if (nextMarketCard) newMarket.push(nextMarketCard);
+    if (newMarketDeck.length === 0) {
+      newMarketDeck.push(...createMarketDeck(2));
+    }
+    const nextMarketCard = newMarketDeck.shift();
+    if (nextMarketCard) {
+      newMarket.push(nextMarketCard);
     }
 
     const updatedGold = myPlayer.gold - targetCard.cost;
@@ -701,69 +691,80 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     }
 
     const targetPlayer = state.players[targetPlayerId];
-    if (!targetPlayer || targetPlayer.isEliminated) return;
-
-    // Check Outposts / Guard Buildings
-    const outposts = targetPlayer.buildings.filter(b => b.isOutpost);
-    if (!buildingCardId && outposts.length > 0) {
-      announce(`Düşmanın ${outposts.length} adet Muhafız Kulesi var! Doğrudan kaleye saldırmadan önce Muhafız Kulelerini yıkmalısınız!`, 'assertive');
+    if (!targetPlayer || targetPlayer.isEliminated || targetPlayer.hp <= 0) {
+      announce('Geçersiz veya elenmiş hedef.');
       return;
     }
 
     const updatedTarget: KingdomPlayerState = { ...targetPlayer };
-    const damageDealt = myPlayer.attack;
     let newLogs: string[] = [...state.logs];
+    let remainingAttack = myPlayer.attack;
+    let actionSummary = '';
 
-    // Deduct only spent attack (if attacking building, keep remaining attack!)
-    const spentAttack = buildingCardId 
-      ? (targetPlayer.buildings.find(b => b.id === buildingCardId)?.defense || 3)
-      : myPlayer.attack;
+    // Target a specific building or auto-intercept by standing castle / towers
+    const standingBuildings = targetPlayer.buildings || [];
 
-    const remainingAttack = Math.max(0, myPlayer.attack - spentAttack);
+    if (buildingCardId || standingBuildings.length > 0) {
+      // Find building to attack: either explicitly targeted or leading tower
+      const targetBIndex = buildingCardId 
+        ? standingBuildings.findIndex(b => b.id === buildingCardId)
+        : 0;
 
-    if (buildingCardId) {
-      const bIndex = targetPlayer.buildings.findIndex(b => b.id === buildingCardId);
-      if (bIndex >= 0) {
-        const b = targetPlayer.buildings[bIndex];
-        const bDef = b.defense || 3;
-        if (damageDealt >= bDef) {
-          soundEffects.playBuildingCollapse();
-          const newBuildings = [...targetPlayer.buildings];
-          newBuildings.splice(bIndex, 1);
-          updatedTarget.buildings = newBuildings;
-          updatedTarget.discardPile = [b, ...targetPlayer.discardPile];
-          newLogs = [
-            `💥 ${myPlayer.displayName}, ${targetPlayer.displayName}'in "${b.name}" kulesini yıktı!`,
-            ...newLogs.slice(0, 15)
-          ];
-          announce(`${targetPlayer.displayName}'in ${b.name} kulesi yıkıldı! Kalan saldırı gücünüz: ${remainingAttack}`, 'assertive');
+      if (targetBIndex >= 0 && targetBIndex < standingBuildings.length) {
+        const targetB = standingBuildings[targetBIndex];
+        const bDef = targetB.defense || 3;
 
-          // If the enemy still has other buildings and we still have attack power, focus the next building; else fallback to attack button or end turn
-          if (remainingAttack > 0 && newBuildings.length > 0) {
-            const nextB = newBuildings[Math.min(bIndex, newBuildings.length - 1)];
-            pendingFocusTargetRef.current = `enemy-building-${targetPlayerId}-${nextB.id}`;
-          } else if (remainingAttack > 0) {
-            pendingFocusTargetRef.current = 'btn-attack-target';
-          } else {
-            pendingFocusTargetRef.current = 'btn-end-turn';
-          }
-        } else {
-          announce(`Kuleyi yıkmak için en az ${bDef} Saldırı gücü gerekiyor (Mevcut: ${damageDealt}).`, 'assertive');
+        if (myPlayer.attack < bDef) {
+          announce(
+            `🛡️ ${targetPlayer.displayName}'in "${targetB.name}" kalesi (${bDef} Can) var! Kaleyi yıkmadan doğrudan krallığa saldıramazsınız. (Gereken Saldırı: ${bDef}, Sizdeki: ${myPlayer.attack})`,
+            'assertive'
+          );
           return;
+        }
+
+        // Destroy the tower/castle
+        soundEffects.playBuildingCollapse();
+        remainingAttack = Math.max(0, myPlayer.attack - bDef);
+        const newBuildings = [...standingBuildings];
+        newBuildings.splice(targetBIndex, 1);
+        updatedTarget.buildings = newBuildings;
+        updatedTarget.discardPile = [targetB, ...targetPlayer.discardPile];
+
+        newLogs = [
+          `💥 ${myPlayer.displayName}, ${targetPlayer.displayName}'in "${targetB.name}" (${bDef} Savunma) kalesini yıktı! (${bDef} Saldırı harcandı, ${remainingAttack} Saldırı kaldı)`,
+          ...newLogs.slice(0, 15)
+        ];
+        actionSummary = `${myPlayer.displayName}, ${targetPlayer.displayName}'in "${targetB.name}" kalesini yıktı. (${bDef} Saldırı harcandı)`;
+        announce(`${targetPlayer.displayName}'in ${targetB.name} kalesi yıkıldı! ${bDef} Saldırı harcandı, kalan saldırı gücünüz: ${remainingAttack}.`, 'assertive');
+
+        userInitiatedFocusRef.current = true;
+        if (remainingAttack > 0 && newBuildings.length > 0) {
+          const nextB = newBuildings[Math.min(targetBIndex, newBuildings.length - 1)];
+          pendingFocusTargetRef.current = `enemy-building-${targetPlayerId}-${nextB.id}`;
+        } else if (remainingAttack > 0) {
+          pendingFocusTargetRef.current = 'btn-attack-target';
+        } else {
+          pendingFocusTargetRef.current = 'btn-end-turn';
         }
       }
     } else {
-      // Attack player directly
+      // No standing buildings - Direct HP Attack
       soundEffects.playSwordAttack();
+      const damageDealt = myPlayer.attack;
+      remainingAttack = 0;
       const newHp = Math.max(0, targetPlayer.hp - damageDealt);
       const isEliminated = newHp <= 0;
       updatedTarget.hp = newHp;
       updatedTarget.isEliminated = isEliminated;
+      if (isEliminated) {
+        updatedTarget.buildings = [];
+      }
 
       newLogs = [
         `⚔️ ${myPlayer.displayName}, ${targetPlayer.displayName}'e ${damageDealt} hasar vurdu! (Kalan Can: ${newHp})`,
         ...newLogs.slice(0, 15)
       ];
+      actionSummary = `${myPlayer.displayName}, ${targetPlayer.displayName}'e ${damageDealt} hasar vurdu.`;
 
       if (isEliminated) {
         soundEffects.playBuildingCollapse();
@@ -771,11 +772,12 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           `💀 ${targetPlayer.displayName} elendi! Krallığı düştü.`,
           ...newLogs.slice(0, 15)
         ];
-        announce(`${targetPlayer.displayName} elendi!`, 'assertive');
+        announce(`${targetPlayer.displayName} elendi! Krallığı düştü.`, 'assertive');
       } else {
-        announce(`${targetPlayer.displayName}'e ${damageDealt} hasar verildi! Kalan canı: ${newHp}`, 'assertive');
+        announce(`${targetPlayer.displayName}'e ${damageDealt} hasar verildi! Kalan canı: ${newHp}.`, 'assertive');
       }
 
+      userInitiatedFocusRef.current = true;
       if (remainingAttack > 0) {
         pendingFocusTargetRef.current = 'btn-attack-target';
       } else {
@@ -794,7 +796,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       [targetPlayerId]: updatedTarget
     };
 
-    // Check Win Condition: Only 1 non-eliminated player remains
+    // Check Win Condition: Only 1 non-eliminated living player remains
     const living: KingdomPlayerState[] = (Object.values(newPlayers) as KingdomPlayerState[]).filter(
       p => !p.isEliminated && p.hp > 0
     );
@@ -816,9 +818,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       'kingdomBattleState.players': newPlayers,
       'kingdomBattleState.logs': newLogs,
       'kingdomBattleState.phase': newPhase,
-      'kingdomBattleState.lastActionSummary': buildingCardId
-        ? `${myPlayer.displayName}, ${targetPlayer.displayName}'in "${targetPlayer.buildings.find(b => b.id === buildingCardId)?.name || 'Kule'}" kulesini yıktı.`
-        : `${myPlayer.displayName}, ${targetPlayer.displayName}'e ${Math.min(myPlayer.attack, targetPlayer.hp)} hasar vurdu.`
+      'kingdomBattleState.lastActionSummary': actionSummary
     };
 
     if (winnerId) {
@@ -838,7 +838,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     unlockAudio();
     if (!state || !isMyTurn || !myPlayer) return;
 
-    // Move inPlay cards to discard pile, keep buildings
+    // Move inPlay cards and remaining hand to discard pile, keep standing buildings
     const updatedDiscard = [...myPlayer.inPlay, ...myPlayer.hand, ...myPlayer.discardPile];
 
     let updatedMe: KingdomPlayerState = {
@@ -906,7 +906,43 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     }
   };
 
-  // Bot Turn Automation (Host executes advanced intelligent bot AI)
+  // Host Watchdog: Auto-advance turn if active player is eliminated or invalid in 3+ player games
+  useEffect(() => {
+    if (!isHost || !state || state.phase !== 'turn_action' || !state.activePlayerId) return;
+
+    const activeP = state.players[state.activePlayerId];
+    if (!activeP || activeP.isEliminated || activeP.hp <= 0) {
+      const activeIdx = state.turnOrder.indexOf(state.activePlayerId);
+      let nextIdx = (activeIdx + 1) % state.turnOrder.length;
+      for (let i = 0; i < state.turnOrder.length; i++) {
+        const candidateId = state.turnOrder[nextIdx];
+        const candidate = state.players[candidateId];
+        if (candidate && !candidate.isEliminated && candidate.hp > 0) {
+          break;
+        }
+        nextIdx = (nextIdx + 1) % state.turnOrder.length;
+      }
+      const nextPlayerId = state.turnOrder[nextIdx];
+
+      // Check living count
+      const living = (Object.values(state.players) as KingdomPlayerState[]).filter(
+        p => !p.isEliminated && p.hp > 0
+      );
+
+      if (living.length <= 1) {
+        updateDoc(doc(db, 'rooms', room.id), {
+          'kingdomBattleState.phase': 'game_finished',
+          'kingdomBattleState.winnerId': living[0]?.id || null,
+          'kingdomBattleState.winnerName': living[0]?.displayName || null
+        }).catch(console.error);
+      } else if (nextPlayerId && nextPlayerId !== state.activePlayerId) {
+        updateDoc(doc(db, 'rooms', room.id), {
+          'kingdomBattleState.activePlayerId': nextPlayerId,
+          'kingdomBattleState.lastActionSummary': `${activeP?.displayName || 'Oyuncu'} oyundan elendiği için sıra devredildi.`
+        }).catch(console.error);
+      }
+    }
+  }, [isHost, state, room.id]);
   useEffect(() => {
     if (!isHost || !state || state.phase !== 'turn_action' || !state.activePlayerId) return;
 
@@ -923,7 +959,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       let botAttack = currentBot.attack || 0;
       let botHp = currentBot.hp || 50;
       const playedCardNames: string[] = [];
-      let hasFreeBuildingDestroyer = false;
 
       while (botHand.length > 0) {
         const card = botHand.shift()!;
@@ -936,10 +971,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           botBuildings.push(card);
         } else {
           botInPlay.push(card);
-        }
-
-        if (card.destroyTargetBuilding) {
-          hasFreeBuildingDestroyer = true;
         }
 
         // If card draws more cards, draw from deck and add to hand for the next iteration!
@@ -987,7 +1018,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
             score += (card.heal || 0) * 1.8;
             if (card.isOutpost) score += 5.5;
             if (card.defense) score += (card.defense * 0.8);
-            if (card.destroyTargetBuilding) score += 4;
 
             // Low Health Emergency weighting
             if (updatedBot.hp < 25) {
@@ -998,7 +1028,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
             // Persona Synergies
             if (isMage && (card.drawCards || card.kind === 'buyu')) score += 5;
             if (isGuard && (card.isOutpost || card.faction === 'kraliyet')) score += 5;
-            if (isAssassin && (card.attack >= 4 || card.destroyTargetBuilding)) score += 5;
+            if (isAssassin && (card.attack >= 4)) score += 5;
             if (isDragon && (card.cost >= 4 || card.faction === 'canavarlar')) score += 5;
             if (isMerchant && (card.gold >= 2 || card.faction === 'haydutlar')) score += 5;
 
@@ -1010,10 +1040,11 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         if (affordable.length > 0) {
           const pick = affordable[0];
           newMarket.splice(pick.idx, 1);
-          if (newMarketDeck.length > 0) {
-            const nextCard = newMarketDeck.shift();
-            if (nextCard) newMarket.push(nextCard);
+          if (newMarketDeck.length === 0) {
+            newMarketDeck.push(...createMarketDeck(2));
           }
+          const nextCard = newMarketDeck.shift();
+          if (nextCard) newMarket.push(nextCard);
           updatedBot.gold -= pick.card.cost;
           updatedBot.discardPile = [pick.card, ...updatedBot.discardPile];
           boughtCardNames.push(pick.card.name);
@@ -1022,7 +1053,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         }
       }
 
-      // 3. Spell Building Destruction (if card had destroyTargetBuilding)
+      // 3. Strategic Target Selection & Rigorous Rule-Compliant Combat Execution
       const allBotsAndHumans: KingdomPlayerState[] = Object.values(state.players);
       const enemies: KingdomPlayerState[] = allBotsAndHumans.filter(
         (p: KingdomPlayerState) => p.id !== activeP.id && !p.isEliminated && p.hp > 0
@@ -1041,86 +1072,79 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         newLogs.unshift(`🛒 ${activeP.displayName}, pazardan ${boughtCardNames.map(n => `"${n}"`).join(' ve ')} satın aldı.`);
       }
 
-      if (hasFreeBuildingDestroyer && enemies.length > 0) {
-        let bestTargetEnemy: KingdomPlayerState | null = null;
-        let bestBuilding: KingdomCard | null = null;
+      const totalAttackPower = updatedBot.attack;
 
-        for (const enemy of enemies) {
-          const outposts = enemy.buildings.filter(b => b.isOutpost || b.defense);
-          if (outposts.length > 0) {
-            bestTargetEnemy = enemy;
-            bestBuilding = outposts.sort((a, b) => (b.defense || 0) - (a.defense || 0))[0];
-            if (enemy.id === user.uid) break;
-          }
-        }
-
-        if (bestTargetEnemy && bestBuilding) {
-          const modEnemy: KingdomPlayerState = updatedEnemies[bestTargetEnemy.id] || { ...bestTargetEnemy };
-          modEnemy.buildings = modEnemy.buildings.filter(b => b.id !== bestBuilding!.id);
-          modEnemy.discardPile = [bestBuilding, ...modEnemy.discardPile];
-          updatedEnemies[bestTargetEnemy.id] = modEnemy;
-          newLogs.unshift(`💥 ${activeP.displayName} Büyüsüyle ${bestTargetEnemy.displayName}'in "${bestBuilding.name}" kulesini yıktı!`);
-          botActionPhrases.push(`${bestTargetEnemy.id === user.uid ? 'Kuleni' : bestTargetEnemy.displayName + ' kulesini'} yıktı`);
-        }
-      }
-
-      // 4. Strategic Target Selection & Multi-Strike Attack Execution
-      if (enemies.length > 0 && updatedBot.attack > 0) {
-        // Priority 1: Can we eliminate an enemy with current attack?
+      if (enemies.length > 0 && totalAttackPower > 0) {
+        // Priority 1: Lethal check (Can we eliminate an enemy completely this turn?)
         let chosenTarget: KingdomPlayerState = enemies[0];
         const lethalTarget = enemies.find(e => {
-          const outposts = (updatedEnemies[e.id]?.buildings || e.buildings).filter(b => b.isOutpost);
-          const totalOutpostDef = outposts.reduce((sum, b) => sum + (b.defense || 3), 0);
-          return updatedBot.attack >= (totalOutpostDef + e.hp);
+          const enemyBuildings = (e.buildings || []);
+          const totalCastleDef = enemyBuildings.reduce((sum, b) => sum + (b.defense || 3), 0);
+          return totalAttackPower >= (totalCastleDef + e.hp);
         });
 
         if (lethalTarget) {
           chosenTarget = lethalTarget;
         } else {
-          // Priority 2: Challenge the human player if alive, or lowest HP enemy
-          const humanEnemy = enemies.find(e => e.id === user.uid);
-          if (humanEnemy && Math.random() > 0.3) {
-            chosenTarget = humanEnemy;
+          // Priority 2: Destroy standing enemy towers if we have enough attack to break at least one
+          const breakableTowerEnemy = enemies.find(e => {
+            const enemyBuildings = (e.buildings || []);
+            return enemyBuildings.length > 0 && totalAttackPower >= (enemyBuildings[0].defense || 3);
+          });
+
+          if (breakableTowerEnemy && Math.random() > 0.35) {
+            chosenTarget = breakableTowerEnemy;
           } else {
-            chosenTarget = [...enemies].sort((a, b) => a.hp - b.hp)[0];
+            // Priority 3: Target human player or lowest HP enemy
+            const humanEnemy = enemies.find(e => e.id === user.uid);
+            if (humanEnemy && Math.random() > 0.3) {
+              chosenTarget = humanEnemy;
+            } else {
+              chosenTarget = [...enemies].sort((a, b) => a.hp - b.hp)[0];
+            }
           }
         }
 
-        const targetState: KingdomPlayerState = updatedEnemies[chosenTarget.id] || { ...chosenTarget };
-        let remainingAttack = updatedBot.attack;
+        const targetState: KingdomPlayerState = { ...chosenTarget };
+        let remainingAttack = totalAttackPower;
 
-        // Break Outposts first
-        const outposts = [...targetState.buildings.filter(b => b.isOutpost)];
-        const nonOutposts = [...targetState.buildings.filter(b => !b.isOutpost)];
-        const destroyedOutposts: KingdomCard[] = [];
+        const standingBuildings = [...(targetState.buildings || [])];
+        const destroyedBuildings: KingdomCard[] = [];
+        const survivingBuildings: KingdomCard[] = [];
+        let isBlocked = false;
 
-        for (const op of outposts) {
-          const opDef = op.defense || 3;
-          if (remainingAttack >= opDef) {
-            remainingAttack -= opDef;
-            destroyedOutposts.push(op);
-            targetState.discardPile = [op, ...targetState.discardPile];
-            newLogs.unshift(`💥 ${activeP.displayName}, ${targetState.displayName}'in "${op.name}" kulesini yıktı!`);
-            botActionPhrases.push(`${targetState.id === user.uid ? 'Kuleni' : targetState.displayName + ' kulesini'} yıktı`);
+        for (const building of standingBuildings) {
+          const bDef = building.defense || 3;
+          if (!isBlocked && remainingAttack >= bDef) {
+            remainingAttack -= bDef;
+            destroyedBuildings.push(building);
+            targetState.discardPile = [building, ...targetState.discardPile];
+            newLogs.unshift(`💥 ${activeP.displayName}, ${targetState.displayName}'in "${building.name}" (${bDef} Savunma) kulesini yıktı! (${bDef} Saldırı harcandı, ${remainingAttack} Saldırı kaldı)`);
+            botActionPhrases.push(`${targetState.id === user.uid ? 'Senin' : targetState.displayName + '\'in'} "${building.name}" kulesini yıktı (${bDef} Saldırı)`);
           } else {
-            break;
+            isBlocked = true;
+            survivingBuildings.push(building);
           }
         }
 
-        targetState.buildings = [
-          ...outposts.filter(op => !destroyedOutposts.some(d => d.id === op.id)),
-          ...nonOutposts
-        ];
+        targetState.buildings = survivingBuildings;
 
-        // If no outposts remain to block, land direct damage on HP!
-        const hasBlockingOutposts = targetState.buildings.some(b => b.isOutpost);
-        if (!hasBlockingOutposts && remainingAttack > 0) {
+        // Direct HP damage ONLY applies if ALL standing buildings are destroyed AND remainingAttack > 0
+        if (survivingBuildings.length === 0 && remainingAttack > 0) {
           const directDmg = remainingAttack;
           const newHp = Math.max(0, targetState.hp - directDmg);
           targetState.hp = newHp;
           targetState.isEliminated = newHp <= 0;
-          newLogs.unshift(`⚔️ ${activeP.displayName}, ${targetState.displayName}'e ${directDmg} hasar vurdu! (Kalan Can: ${newHp})`);
-          botActionPhrases.push(`${targetState.id === user.uid ? 'Size' : targetState.displayName + '\'e'} ${directDmg} hasar vurdu (Kalan Can: ${newHp})`);
+          if (targetState.isEliminated) {
+            targetState.buildings = [];
+          }
+          newLogs.unshift(`⚔️ ${activeP.displayName}, ${targetState.displayName}'e ${directDmg} doğrudan hasar vurdu! (Kalan Can: ${newHp})`);
+          botActionPhrases.push(`${targetState.id === user.uid ? 'Sana' : targetState.displayName + '\'e'} ${directDmg} doğrudan hasar vurdu (Kalan Can: ${newHp})`);
+          remainingAttack = 0;
+        } else if (survivingBuildings.length > 0 && remainingAttack > 0) {
+          const nextTower = survivingBuildings[0];
+          newLogs.unshift(`🛡️ ${targetState.displayName}'in "${nextTower.name}" kulesi (${nextTower.defense || 3} Savunma), ${activeP.displayName}'in kalan ${remainingAttack} saldırısını püskürttü!`);
+          botActionPhrases.push(`Kalan ${remainingAttack} saldırı ${targetState.id === user.uid ? 'senin' : targetState.displayName + '\'in'} "${nextTower.name}" kulesini geçemedi`);
           remainingAttack = 0;
         }
 
@@ -1128,11 +1152,11 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         updatedBot.attack = 0;
       }
 
-      // 5. Build action summary string
+      // 4. Build action summary string
       let summaryText = `${activeP.displayName}: `;
       const summaryParts: string[] = [];
       if (playedCardNames.length > 0) {
-        summaryParts.push(`"${playedCardNames.join(', ')}" kartlarını oynadı`);
+        summaryParts.push(`"${playedCardNames.join(', ')}" kartlarını oynadı (${totalAttackPower > 0 ? `${totalAttackPower} Saldırı` : ''}${updatedBot.gold > 0 ? `, ${updatedBot.gold} Altın` : ''})`);
       }
       if (boughtCardNames.length > 0) {
         summaryParts.push(`Pazardan ${boughtCardNames.join(' ve ')} satın aldı`);
@@ -1145,7 +1169,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       }
       summaryText += summaryParts.join('. ') + '.';
 
-      // 6. End Bot Turn & Draw 5 cards
+      // 5. End Bot Turn & Draw 5 cards
       const botDiscard = [...updatedBot.inPlay, ...updatedBot.discardPile];
       updatedBot.inPlay = [];
       updatedBot.discardPile = botDiscard;
@@ -1217,13 +1241,30 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         await updateDoc(doc(db, 'rooms', room.id), updateData);
 
         // Bot AI remark & character voice speech
+        const attackSummaryForBot = totalAttackPower > 0
+          ? (botActionPhrases.length > 0 ? botActionPhrases.join('. ') : `Toplam ${totalAttackPower} saldırı gücü kullandım.`)
+          : `Bu tur saldırı yapmadım, savunmamı kurdum.`;
+
         requestBotAIComment({
           botName: activeP.displayName,
           gameType: 'Krallık Savaşı',
-          situation: `Hamlemi tamamladım. ${summaryText} Kalan canım: ${updatedBot.hp}.`
-        }).then(comment => {
+          situation: `Kendi sıramda hamlemi tamamladım: ${summaryText}. ${attackSummaryForBot}. Kalan canım: ${updatedBot.hp}, Kule sayım: ${updatedBot.buildings.length}.`,
+          actorName: activeP.displayName,
+          actorType: 'bot_itself',
+          humanPlayerName: user.displayName || 'Oyuncu'
+        }).then(async (comment) => {
           if (comment) {
             speakAsBot(activeP.displayName, comment);
+            try {
+              await addDoc(collection(db, 'rooms', room.id, 'messages'), {
+                senderId: activeP.id,
+                senderName: `🤖 ${activeP.displayName}`,
+                text: comment,
+                timestamp: serverTimestamp()
+              });
+            } catch (chatErr) {
+              console.error('Error posting bot chat message:', chatErr);
+            }
           }
         }).catch(() => {});
       } catch (e) {
@@ -1336,29 +1377,16 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold text-purple-400 flex items-center gap-1.5">
-            <Crown size={15} /> Krallık Savaşları (Deste İnşa Stratejisi)
+            <Crown size={15} /> Krallık Savaşları
           </span>
-          <span className="text-neutral-500">•</span>
-          <span className="text-neutral-400">Yardım için <kbd className="px-1.5 py-0.5 bg-neutral-800 rounded font-mono text-purple-300">H</kbd></span>
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={() => setTtsActive(!ttsActive)}
-            className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-colors ${
-              ttsActive ? 'bg-purple-500/20 text-purple-400 border border-purple-500/40' : 'bg-neutral-800 text-neutral-400 hover:text-white'
-            }`}
-            aria-pressed={ttsActive}
-            aria-label="Sesli Anlatım"
-          >
-            {ttsActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            <span>Sesli Anlatım: {ttsActive ? 'AÇIK' : 'KAPALI'}</span>
-          </button>
-          <button
             onClick={() => setShowHelpModal(true)}
-            className="p-1 text-neutral-400 hover:text-white rounded"
+            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
             aria-label="Nasıl Oynanır ve Kısayollar"
           >
-            <HelpCircle size={15} />
+            <HelpCircle size={16} />
           </button>
         </div>
       </div>
@@ -1431,11 +1459,11 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         </div>
       </header>
 
-      {/* Screen Reader Fast Shortcuts */}
+      {/* Screen Reader Fast Triggers */}
       <div className="sr-only">
-        <button onClick={announceCurrentStatus}>Kendi can ve kaynak durumumu oku (S)</button>
-        <button onClick={announceMarketSummary}>Pazarı ve satın alınabilir kartları oku (P)</button>
-        <button onClick={announceEnemyStatus}>Rakiplerin durumunu oku (E)</button>
+        <button onClick={announceCurrentStatus}>Kendi can ve kaynak durumumu oku</button>
+        <button onClick={announceMarketSummary}>Pazarı ve satın alınabilir kartları oku</button>
+        <button onClick={announceEnemyStatus}>Rakiplerin durumunu oku</button>
       </div>
 
       {/* Main Board Arena */}
@@ -1446,11 +1474,11 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           
           {/* Last Action Announcement Banner */}
           {state?.lastActionSummary && (
-            <div className="bg-purple-950/50 border border-purple-500/40 rounded-2xl px-4 py-3 text-sm text-purple-200 flex items-center justify-between gap-3 shadow-lg shadow-purple-950/50 animate-fadeIn" role="status" aria-live="polite">
+            <div className="bg-purple-950/50 border border-purple-500/40 rounded-2xl px-4 py-3 text-sm text-purple-200 flex items-center justify-between gap-3 shadow-lg shadow-purple-950/50 animate-fadeIn" role="status">
               <div className="flex items-center gap-2.5">
-                <Sparkles size={18} className="text-purple-400 shrink-0" />
+                <Sparkles size={18} className="text-purple-400 shrink-0" aria-hidden="true" />
                 <div>
-                  <span className="font-bold text-[11px] uppercase tracking-wider text-purple-400 block">Son Hamle Bildirimi:</span>
+                  <span className="font-bold text-[11px] uppercase tracking-wider text-purple-400 block">Son Hamle:</span>
                   <span className="text-white font-medium text-xs sm:text-sm">{state.lastActionSummary}</span>
                 </div>
               </div>
@@ -1461,13 +1489,13 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-black uppercase tracking-widest text-amber-400 flex items-center gap-2">
-                <Coins size={16} /> Krallık Pazarı (Satın Alınabilir Kartlar)
+                <Coins size={16} aria-hidden="true" /> Krallık Pazarı (Satın Alınabilir Kartlar)
               </h3>
               <button
                 onClick={announceMarketSummary}
                 className="text-[11px] font-bold text-amber-400 hover:underline"
               >
-                Pazarı Seslendir (P)
+                Pazarı Seslendir
               </button>
             </div>
 
@@ -1475,14 +1503,13 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
               {state?.market?.map((card, idx) => {
                 const canAfford = isMyTurn && myPlayer && myPlayer.gold >= card.cost;
                 const theme = FACTION_THEMES[card.faction] || FACTION_THEMES.tarafsiz;
-                const isFocused = focusedMarketIdx === idx || (focusedMarketIdx >= (state?.market?.length || 0) && idx === (state?.market?.length || 1) - 1);
 
                 const cardAria = [
                   `${card.name}`,
                   `Ücreti ${card.cost} Altın`,
                   card.kind === 'yapi' ? 'Kule Savunma Yapısı' : 'Birlik Kartı',
                   card.description,
-                  canAfford ? 'Satın almak için Boşluk veya Enter tuşuna basın' : `Yetersiz altın (Sizde ${myPlayer?.gold || 0} altın var)`,
+                  canAfford ? 'Satın al' : `Yetersiz altın (${myPlayer?.gold || 0} altın var)`,
                   `(Pazar kartı ${idx + 1} / ${state.market.length})`
                 ].filter(Boolean).join('. ');
 
@@ -1493,7 +1520,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                     onClick={() => handleBuyCard(idx)}
                     onKeyDown={(e) => handleMarketKeyDown(e, idx)}
                     onFocus={() => setFocusedMarketIdx(idx)}
-                    tabIndex={isFocused ? 0 : -1}
+                    tabIndex={0}
                     aria-label={cardAria}
                     aria-posinset={idx + 1}
                     aria-setsize={state.market.length}
@@ -1573,34 +1600,83 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
               </div>
 
               {/* Attack Controls */}
-              {isMyTurn && livingEnemies.length > 0 && (
-                <div className="flex items-center gap-2 bg-neutral-950 p-2 rounded-2xl border border-rose-500/30">
-                  <label htmlFor="select-attack-target" className="text-xs font-bold text-rose-400">Hedef:</label>
-                  <select
-                    id="select-attack-target"
-                    value={selectedTargetPlayerId || ''}
-                    onChange={(e) => setSelectedTargetPlayerId(e.target.value)}
-                    disabled={myPlayer.attack <= 0}
-                    className="bg-neutral-900 text-xs font-bold text-white px-2 py-1 rounded-lg border border-white/10 outline-none focus:ring-2 focus:ring-rose-400 disabled:opacity-50"
-                    aria-label="Saldırılacak Rakip Seçin"
-                  >
-                    {livingEnemies.map(e => (
-                      <option key={e.id} value={e.id}>
-                        {e.displayName} ({e.hp} Can, {e.buildings.length} Kule)
-                      </option>
-                    ))}
-                  </select>
-                  <button
-                    id="btn-attack-target"
-                    onClick={() => selectedTargetPlayerId && handleAttackTarget(selectedTargetPlayerId)}
-                    disabled={myPlayer.attack <= 0}
-                    className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg font-black text-xs uppercase flex items-center gap-1 shadow-md shadow-rose-900/40 focus:ring-2 focus:ring-rose-400 focus:outline-none"
-                    aria-label={myPlayer.attack > 0 ? `Seçili Hedefe ${myPlayer.attack} Saldırı Yap` : 'Saldırı gücünüz bulunmuyor'}
-                  >
-                    <Swords size={13} /> {myPlayer.attack} Vur!
-                  </button>
-                </div>
-              )}
+              {isMyTurn && livingEnemies.length > 0 && (() => {
+                const selectedEnemy = livingEnemies.find(e => e.id === selectedTargetPlayerId) || livingEnemies[0];
+                const enemyBuildings = selectedEnemy?.buildings || [];
+                const hasCastleDefense = enemyBuildings.length > 0;
+
+                return (
+                  <div className="flex flex-wrap items-center gap-2 bg-neutral-950 p-2.5 rounded-2xl border border-rose-500/30">
+                    <div className="flex items-center gap-1.5">
+                      <label htmlFor="select-attack-target" className="text-xs font-bold text-rose-400">Hedef:</label>
+                      <select
+                        id="select-attack-target"
+                        value={selectedTargetPlayerId || selectedEnemy?.id || ''}
+                        onChange={(e) => setSelectedTargetPlayerId(e.target.value)}
+                        disabled={myPlayer.attack <= 0}
+                        className="bg-neutral-900 text-xs font-bold text-white px-2 py-1 rounded-lg border border-white/10 outline-none focus:ring-2 focus:ring-rose-400 disabled:opacity-50"
+                        aria-label="Saldırılacak Rakip Seçin"
+                      >
+                        {livingEnemies.map(e => (
+                          <option key={e.id} value={e.id}>
+                            {e.displayName} ({e.hp} Can{e.buildings.length > 0 ? `, 🛡️ ${e.buildings.length} Kule` : ', ⚔️ Savunmasız'})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    {hasCastleDefense ? (
+                      <span className="text-[10px] bg-cyan-500/20 text-cyan-300 font-bold px-2 py-0.5 rounded-md border border-cyan-500/30">
+                        🛡️ {enemyBuildings.length} Kule Koruyor
+                      </span>
+                    ) : (
+                      <span className="text-[10px] bg-rose-500/20 text-rose-300 font-bold px-2 py-0.5 rounded-md border border-rose-500/30">
+                        ⚔️ Savunmasız (Doğrudan Hasar)
+                      </span>
+                    )}
+
+                    <button
+                      id="btn-attack-target"
+                      onClick={() => selectedEnemy && handleAttackTarget(selectedEnemy.id)}
+                      disabled={myPlayer.attack <= 0}
+                      className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg font-black text-xs uppercase flex items-center gap-1 shadow-md shadow-rose-900/40 focus:ring-2 focus:ring-rose-400 focus:outline-none"
+                      aria-label={
+                        myPlayer.attack > 0
+                          ? hasCastleDefense
+                            ? `${selectedEnemy.displayName}'in Kulesine ${myPlayer.attack} Saldırı Yap`
+                            : `${selectedEnemy.displayName}'e ${myPlayer.attack} Hasar Vur`
+                          : 'Saldırı gücünüz bulunmuyor'
+                      }
+                    >
+                      {hasCastleDefense ? <Building size={13} /> : <Swords size={13} />}
+                      {hasCastleDefense ? `Kuleye Vur (${myPlayer.attack})` : `${myPlayer.attack} Can Vur!`}
+                    </button>
+
+                    {/* Quick per-tower attack buttons */}
+                    {hasCastleDefense && enemyBuildings.map((b, bIdx) => {
+                      const canDestroy = myPlayer.attack >= (b.defense || 3);
+                      return (
+                        <button
+                          key={b.id || bIdx}
+                          id={`quick-attack-tower-${selectedEnemy.id}-${b.id || bIdx}`}
+                          onClick={() => handleAttackTarget(selectedEnemy.id, b.id)}
+                          disabled={myPlayer.attack <= 0}
+                          className={`text-[10px] font-bold px-2 py-1 rounded-md border transition-all flex items-center gap-1 ${
+                            canDestroy
+                              ? 'bg-rose-500/20 text-rose-300 border-rose-400/50 hover:bg-rose-500 hover:text-white cursor-pointer'
+                              : 'bg-neutral-900 text-neutral-400 border-white/5 opacity-60 cursor-not-allowed'
+                          }`}
+                          title={`${b.name} (${b.defense || 3} Can)`}
+                          aria-label={`${selectedEnemy.displayName}'in ${b.name} kulesine saldır (${b.defense || 3} Can). ${canDestroy ? 'Yıkılabilir' : 'Yetersiz saldırı'}`}
+                        >
+                          <span>🏰 {b.name} ({b.defense || 3} Can)</span>
+                          {canDestroy && <span className="bg-rose-600 text-white text-[8px] px-1 rounded">Yık</span>}
+                        </button>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
             </div>
           )}
 
@@ -1619,7 +1695,6 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
               <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3" role="group" aria-label="Kart Listesi">
                 {myPlayer.hand.map((card, idx) => {
                   const theme = FACTION_THEMES[card.faction] || FACTION_THEMES.tarafsiz;
-                  const isFocused = focusedHandIdx === idx || (focusedHandIdx >= myPlayer.hand.length && idx === myPlayer.hand.length - 1) || (focusedHandIdx < 0 && idx === 0);
 
                   const cardDescription = [
                     `${card.name}`,
@@ -1628,7 +1703,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                     card.gold > 0 ? `+${card.gold} Altın` : '',
                     card.attack > 0 ? `+${card.attack} Saldırı` : '',
                     card.heal > 0 ? `+${card.heal} Can` : '',
-                    `Oynamak için Boşluk veya Enter tuşuna basın. (Kart ${idx + 1} / ${myPlayer.hand.length})`
+                    `(Kart ${idx + 1} / ${myPlayer.hand.length})`
                   ].filter(Boolean).join('. ');
 
                   return (
@@ -1638,7 +1713,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                       onClick={() => handlePlayCard(idx)}
                       onKeyDown={(e) => handleHandKeyDown(e, idx)}
                       onFocus={() => setFocusedHandIdx(idx)}
-                      tabIndex={isFocused ? 0 : -1}
+                      tabIndex={0}
                       disabled={!isMyTurn}
                       aria-label={cardDescription}
                       aria-posinset={idx + 1}
@@ -1851,15 +1926,13 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           {/* Battle Logs */}
           <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
             <h3 className="text-xs font-black uppercase tracking-widest text-neutral-400 flex items-center gap-2">
-              <Sparkles size={16} /> Canlı Savaş Günlüğü
+              <Sparkles size={16} aria-hidden="true" /> Canlı Savaş Günlüğü
             </h3>
             <div 
-              className="bg-neutral-950/80 p-3 rounded-2xl border border-white/5 max-h-48 overflow-y-auto space-y-1.5 text-xs text-neutral-300 custom-scrollbar"
-              role="log"
-              aria-label="Canlı Savaş Günlüğü"
-              aria-live="polite"
-              aria-relevant="additions"
-              aria-atomic="false"
+              className="bg-neutral-950/80 p-3 rounded-2xl border border-white/5 max-h-48 overflow-y-auto space-y-1.5 text-xs text-neutral-300 custom-scrollbar focus:ring-2 focus:ring-purple-400 focus:outline-none"
+              role="region"
+              aria-label="Canlı Savaş Günlüğü Geçmişi. Geçmiş tüm hamleleri buradan inceleyebilirsiniz."
+              tabIndex={0}
             >
               {state?.logs?.map((log, i) => (
                 <p key={i} className="leading-relaxed border-b border-white/5 pb-1 last:border-0">{log}</p>

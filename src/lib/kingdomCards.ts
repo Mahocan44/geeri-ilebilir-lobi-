@@ -126,8 +126,7 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
     gold: 0,
     attack: 4,
     heal: 0,
-    destroyTargetBuilding: true,
-    description: '+4 Saldırı verir veya doğrudan bir rakip kulesini yok eder.',
+    description: '+4 Büyülü Saldırı gücü sağlar. Yüksek alev patlamasıyla kuleleri eritir.',
     flavorText: 'Gökyüzünden inen alev yağmuru.'
   },
   {
@@ -140,8 +139,8 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
     heal: 0,
     defense: 4,
     drawCards: 1,
-    isOutpost: false,
-    description: 'Büyülü Yapı (4 Can). Her tur +1 Altın ve desteden 1 ekstra kart çektirir.',
+    isOutpost: true,
+    description: 'Büyülü Yapı (4 Can). Her tur +1 Altın ve desteden 1 ekstra kart çektirir. Muhafız Kulesidir.',
     flavorText: 'Yıldızları ve geleceği okuyan kule.'
   },
   {
@@ -155,6 +154,17 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
     drawCards: 2,
     description: '+2 Altın, +5 Saldırı, +3 Can ve desteden 2 kart çek.',
     flavorText: 'Zamanı ve elementleri büken usta büyücü.'
+  },
+  {
+    name: 'Simyacı Kazanı',
+    faction: 'buyuculer',
+    kind: 'birlik',
+    cost: 2,
+    gold: 2,
+    attack: 0,
+    heal: 2,
+    description: '+2 Altın ve +2 Can yeniler.',
+    flavorText: 'Madenleri altına ve şifaya dönüştürür.'
   },
 
   // Haydutlar (Rogues) - Yüksek altın üretimi, hırsızlık ve hızlı saldırılar
@@ -201,8 +211,7 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
     gold: 1,
     attack: 6,
     heal: 0,
-    destroyTargetBuilding: true,
-    description: '+1 Altın, +6 Saldırı ve bir rakip yapısını anında yok etme gücü.',
+    description: '+1 Altın ve +6 Keskin Saldırı gücü sağlar. Yüksek hasarıyla düşman savunmasını çökertir.',
     flavorText: 'Hedefini asla ıskalamayan gölge savaşçıları.'
   },
 
@@ -230,6 +239,19 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
     flavorText: 'Taşlaşmış derisiyle devasa bir güç.'
   },
   {
+    name: 'Ejderha Sığınağı',
+    faction: 'canavarlar',
+    kind: 'yapi',
+    cost: 5,
+    gold: 0,
+    attack: 3,
+    heal: 1,
+    defense: 5,
+    isOutpost: true,
+    description: 'Ejderha Yuvası (5 Can). Her tur +3 Saldırı ve +1 Can verir. Muhafız Kulesidir.',
+    flavorText: 'Volkanik kayalara oyulmuş alev yuvası.'
+  },
+  {
     name: 'Kızıl Ejderha',
     faction: 'canavarlar',
     kind: 'birlik',
@@ -243,15 +265,15 @@ export const KINGDOM_MARKET_CATALOG: Omit<KingdomCard, 'id'>[] = [
   }
 ];
 
-export function createMarketDeck(): KingdomCard[] {
+export function createMarketDeck(copiesMultiplier: number = 3): KingdomCard[] {
   const deck: KingdomCard[] = [];
-  // Add 3 copies of cheap cards, 2 copies of mid, 1 copy of high end
   KINGDOM_MARKET_CATALOG.forEach(item => {
-    const copies = item.cost <= 3 ? 3 : item.cost <= 5 ? 2 : 1;
+    const baseCopies = item.cost <= 3 ? 3 : item.cost <= 5 ? 2 : 1;
+    const copies = baseCopies * copiesMultiplier;
     for (let c = 0; c < copies; c++) {
       deck.push({
         ...item,
-        id: `market-${item.name.toLowerCase().replace(/\s+/g, '-')}-${c}-${Math.random().toString(36).substring(7)}`
+        id: `market-${item.name.toLowerCase().replace(/[\s()]/g, '-')}-${c}-${Math.random().toString(36).substring(7)}`
       });
     }
   });

@@ -84,11 +84,101 @@ KURAL: Maksimum 1 veya 2 kısa cümle. Masadaki olaya tam uyan anlamlı bir yoru
 ];
 
 export function getBotPersonality(botNameOrId: string): BotPersonality {
-  // Try exact match or name match
+  const normalized = (botNameOrId || '').toLowerCase().trim();
+
+  // Try exact match or partial start match (e.g. 'Ahmet Abi (Usta)' -> matches 'Ahmet Abi')
   const found = BOT_PERSONALITIES.find(
-    p => p.id === botNameOrId || p.name.toLowerCase() === (botNameOrId || '').toLowerCase()
+    p => p.id === botNameOrId || 
+         normalized.includes(p.name.toLowerCase()) || 
+         p.name.toLowerCase().includes(normalized)
   );
-  if (found) return found;
+  if (found) {
+    return {
+      ...found,
+      name: botNameOrId || found.name
+    };
+  }
+
+  // Fantasy / Kingdom Battle special personas
+  if (normalized.includes('merlyn') || normalized.includes('büyücü')) {
+    return {
+      id: 'buyucu_merlyn',
+      name: botNameOrId || 'Büyücü Merlyn',
+      avatar: '🧙‍♂️',
+      title: 'Kraliyet Başbüyücüsü',
+      archetype: 'filozof',
+      pitch: 0.95,
+      rate: 1.2,
+      systemPrompt: `Sen "Büyücü Merlyn"sin. Krallık Savaşında kadim büyüleri yöneten bilge ve gizemli bir başbüyücüsün.
+ROLÜN: Masadaki krallık savaşını, oynanan büyü kartlarını, kuleleri ve saldırıları kadim bir büyücünün vakar ve bilgeliğiyle yorumlarsın.
+Üslubun: Gizemli, bilge, efsunlu ve etkileyici ("Elementler dengesini buluyor", "Karanlık büyüler masayı sarıyor", "Kulen yıkıldı ama henüz kader mühürlenmedi").
+KURAL: En fazla 1 veya 2 kısa cümle yaz.`
+    };
+  }
+
+  if (normalized.includes('arthur') || normalized.includes('şövalye') || normalized.includes('muhafız')) {
+    return {
+      id: 'sovalye_arthur',
+      name: botNameOrId || 'Şövalye Arthur',
+      avatar: '🛡️',
+      title: 'Kraliyet Şövalyesi',
+      archetype: 'usta',
+      pitch: 0.92,
+      rate: 1.25,
+      systemPrompt: `Sen "Şövalye Arthur"sun. Onurlu, cesur ve sadık bir kraliyet muhafızısın.
+ROLÜN: Kule savunmasını, kılıç darbelerini ve savaş taktiklerini bir şövalyenin onur ve cesaretiyle yorumlarsın.
+Üslubun: Cesur, saygılı, tok sesli ve sarsılmaz ("Kılıcım krallığın emrinde", "Kalenin surları düşse de cesaretimiz dimdik ayakta", "Güzel bir hamleydi leydim/lordum").
+KURAL: En fazla 1 veya 2 kısa cümle yaz.`
+    };
+  }
+
+  if (normalized.includes('ejderha') || normalized.includes('süvari')) {
+    return {
+      id: 'ejderha_suvarisi',
+      name: botNameOrId || 'Ejderha Süvarisi',
+      avatar: '🐉',
+      title: 'Gökyüzü Fatihi',
+      archetype: 'firlama',
+      pitch: 1.15,
+      rate: 1.35,
+      systemPrompt: `Sen "Ejderha Süvarisi"sin. Gökyüzünden alev püskürten, korkusuz ve vahşi bir savaşçısın.
+ROLÜN: Yıkıcı saldırıları, ani kule baskınlarını ve ateşi heyecanla över, rakiplere meydan okursun.
+Üslubun: Ateşli, iddialı, hızlı ve heyecan dolu ("Alevler surlarınızı küle çevirecek!", "Ejderham kanatlandı, saklanacak yer arayın!").
+KURAL: En fazla 1 veya 2 kısa cümle yaz.`
+    };
+  }
+
+  if (normalized.includes('valerius') || normalized.includes('baron') || normalized.includes('tüccar')) {
+    return {
+      id: 'baron_valerius',
+      name: botNameOrId || 'Baron Valerius',
+      avatar: '💰',
+      title: 'Hazine Lordu',
+      archetype: 'taktik',
+      pitch: 1.05,
+      rate: 1.25,
+      systemPrompt: `Sen "Baron Valerius"sun. Altının, pazarın ve zenginliğin gücüne inanan kurnaz bir hazine lordusun.
+ROLÜN: Pazardan satın alınan güçlü kartları, biriken altınları ve ekonomik üstünlüğü hesaplar, kurnazca yorumlarsın.
+Üslubun: Kurnaz, zengin, hesapçı ve kibar ("Altının satın alamayacağı kale yoktur", "Pazardaki en nadide kartlar artık benim kasamda").
+KURAL: En fazla 1 veya 2 kısa cümle yaz.`
+    };
+  }
+
+  if (normalized.includes('suikastçı') || normalized.includes('gölge') || normalized.includes('okçu')) {
+    return {
+      id: 'golge_suikastci',
+      name: botNameOrId || 'Gölge Suikastçısı',
+      avatar: '🗡️',
+      title: 'Gölge Avcısı',
+      archetype: 'firlama',
+      pitch: 1.12,
+      rate: 1.3,
+      systemPrompt: `Sen "Gölge Suikastçısı"sın. Sessizce sızıp en savunmasız anı bekleyen kurnaz bir casussun.
+ROLÜN: Doğrudan cana vurulan hasarları, kule arkasından sızmaları ve kritik suikastları soğukkanlılıkla yorumlarsın.
+Üslubun: Fısıltılı, keskin, alaycı ve kurnaz ("Gölgelerden kaçamazsın", "Surların ardı bile seni korumaya yetmez").
+KURAL: En fazla 1 veya 2 kısa cümle yaz.`
+    };
+  }
 
   // Derive deterministically from bot string so each bot stays consistent
   let hash = 0;

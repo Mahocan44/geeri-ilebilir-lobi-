@@ -2,9 +2,9 @@ import React, { useState, useEffect, useRef } from 'react';
 import { db } from '../firebase';
 import { doc, updateDoc, onSnapshot, collection, getDoc } from 'firebase/firestore';
 import { Room, UserProfile, SesliPistState, SesliPistPlayer, SesliPistCard, SesliPistHazard } from '../types';
-import { Play, AlertTriangle, Shield, Zap, Car, CheckCircle2, RotateCcw, Volume2, VolumeX, HelpCircle, Trophy, X, Eye } from 'lucide-react';
+import { Play, AlertTriangle, Shield, Zap, Car, CheckCircle2, RotateCcw, HelpCircle, Trophy, X, Eye } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { announce, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
+import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
@@ -77,7 +77,6 @@ const getRandomCard = () => {
 export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUsers }) => {
   const [players, setPlayers] = useState<Record<string, SesliPistPlayer>>({});
   const [selectedCardIndex, setSelectedCardIndex] = useState<number>(0);
-  const [ttsActive, setTtsActive] = useState<boolean>(getTtsEnabled());
   const [showHelpModal, setShowHelpModal] = useState(false);
   const cardsListRef = useRef<HTMLDivElement>(null);
 
@@ -90,15 +89,6 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
   const prevTurnRef = useRef<string | null>(null);
   const prevLogLengthRef = useRef<number>(0);
   const isInitialRender = useRef(true);
-
-  const toggleTts = () => {
-    const next = !ttsActive;
-    setTtsEnabled(next);
-    setTtsActive(next);
-    if (next) {
-      announce('Sesli anlatım açıldı.');
-    }
-  };
 
   useEffect(() => {
     if (!room.id) return;
@@ -237,7 +227,10 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
             requestBotAIComment({
               botName: botPlayer.displayName,
               gameType: 'Sesli Pist',
-              situation: `Sesli Pist yarışında ${playedCard?.name || 'kart'} oynadım. Mesafem: ${botPlayer.distance} metre.`
+              situation: `Sesli Pist yarışında kendi sıramda ${playedCard?.name || 'kart'} oynadım. Toplam mesafem: ${botPlayer.distance} metre oldu.`,
+              actorName: botPlayer.displayName,
+              actorType: 'bot_itself',
+              humanPlayerName: user.displayName || 'Oyuncu'
             }).then(comment => {
               if (comment) {
                 speakAsBot(botPlayer.displayName, comment);
@@ -573,27 +566,14 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
       <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold text-amber-400">Sesli Pist (Yarış)</span>
-          <span className="text-neutral-500">•</span>
-          <span className="text-neutral-400">Durum için <kbd className="px-1 py-0.5 bg-neutral-800 rounded font-mono text-amber-300">S</kbd></span>
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={toggleTts}
-            className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-colors ${
-              ttsActive ? 'bg-amber-500/20 text-amber-400 border border-amber-500/40' : 'bg-neutral-800 text-neutral-400 hover:text-white'
-            }`}
-            aria-pressed={ttsActive}
-            aria-label="Sesli Anlatım"
-          >
-            {ttsActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            <span>Sesli Anlatım: {ttsActive ? 'AÇIK' : 'KAPALI'}</span>
-          </button>
-          <button
             onClick={() => setShowHelpModal(true)}
-            className="p-1 text-neutral-400 hover:text-white rounded"
+            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
             aria-label="Yardım ve Kısayollar"
           >
-            <HelpCircle size={15} />
+            <HelpCircle size={16} />
           </button>
         </div>
       </div>
@@ -755,7 +735,7 @@ export const SesliPistGame: React.FC<SesliPistGameProps> = ({ room, user, allUse
                       onKeyDown={(e) => handleKeyDown(e, index)}
                       role="option"
                       aria-selected={isSelected}
-                      aria-label={`${card.name}. ${card.description}. Oynamak için Enter, Çöpe atıp pas geçmek için D tuşuna basın.`}
+                      aria-label={`${card.name}. ${card.description}.`}
                       tabIndex={isSelected ? 0 : -1}
                       className={`p-5 rounded-3xl border-2 flex flex-col justify-between gap-4 transition-all focus:outline-none focus:ring-4 focus:ring-amber-400 ${colorClass} ${
                         !isMyTurn ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'

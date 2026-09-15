@@ -3,8 +3,8 @@ import { doc, collection, onSnapshot, setDoc, updateDoc, runTransaction } from '
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Room, TombalaPlayer, TombalaState } from '../types';
 import { User } from 'firebase/auth';
-import { Play, Square, Trophy, User as UserIcon, Pause, X, Volume2, VolumeX, Sparkles, Clock, HelpCircle, CheckCircle2 } from 'lucide-react';
-import { announce, speak, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
+import { Play, Square, Trophy, User as UserIcon, Pause, X, Sparkles, Clock, HelpCircle, CheckCircle2, Repeat } from 'lucide-react';
+import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { triggerHaptic } from '../lib/mobileApkUtils';
@@ -35,7 +35,6 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   const [focusedCell, setFocusedCell] = useState<{ rowIdx: number; colIdx: number }>({ rowIdx: 0, colIdx: 0 });
   const [autoMark, setAutoMark] = useState(false);
   const [autoDrawInterval, setAutoDrawInterval] = useState<number | null>(null); // null = manual, number = seconds
-  const [ttsActive, setTtsActive] = useState<boolean>(getTtsEnabled());
   const [showHelpModal, setShowHelpModal] = useState(false);
 
   const autoDrawTimerRef = useRef<NodeJS.Timeout | null>(null);
@@ -51,16 +50,6 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   };
 
   const myPlayer = players.find(p => p.id === user.uid);
-
-  // Sync TTS preference
-  const toggleTts = () => {
-    const next = !ttsActive;
-    setTtsEnabled(next);
-    setTtsActive(next);
-    if (next) {
-      announce("Sesli anlatım açıldı.");
-    }
-  };
 
   // Sync players subcollection
   useEffect(() => {
@@ -409,7 +398,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   };
 
   const announceKeyboardHelp = () => {
-    announce('Klavye Kısayolları: Ok tuşları ile kart üzerinde gezinin. Boşluk veya Enter ile sayıyı işaretleyin. S tuşu: Kart durum özeti. D tuşu: Son çıkan sayılar. R tuşu: Son çıkan sayıyı tekrar duy. C tuşu: Çinko durumu. Z tuşu: Yönetici sayı çeker. A tuşu: Otomatik çekilişi aç/kapat.', 'assertive');
+    announce('Yardım: Çıkan sayıları kartınızda işaretleyin. Çinko ve Tombala hedeflerine ilk ulaşan kazanır.', 'assertive');
   };
 
   // Keyboard navigation on the card
@@ -505,8 +494,6 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
       <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold text-emerald-400">Erişilebilir Tombala</span>
-          <span className="text-neutral-500">•</span>
-          <span className="text-neutral-400">Kısayollar için <kbd className="px-1 py-0.5 bg-neutral-800 rounded font-mono text-emerald-300">H</kbd></span>
         </div>
         <div className="flex items-center gap-3">
           <button
@@ -521,22 +508,11 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
             <span>Otomatik İşaretle: {autoMark ? 'AÇIK' : 'KAPALI'}</span>
           </button>
           <button
-            onClick={toggleTts}
-            className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-colors ${
-              ttsActive ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/40' : 'bg-neutral-800 text-neutral-400 hover:text-white'
-            }`}
-            aria-pressed={ttsActive}
-            aria-label="Sesli Anlatım"
-          >
-            {ttsActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            <span>Sesli Anlatım: {ttsActive ? 'AÇIK' : 'KAPALI'}</span>
-          </button>
-          <button
             onClick={() => setShowHelpModal(true)}
-            className="p-1 text-neutral-400 hover:text-white rounded"
+            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
             aria-label="Yardım ve Kısayollar"
           >
-            <HelpCircle size={15} />
+            <HelpCircle size={16} />
           </button>
         </div>
       </div>
@@ -780,7 +756,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
                 title="Son çıkan sayıyı tekrar seslendir"
                 aria-label="Son sayıyı tekrar seslendir"
               >
-                <Volume2 size={14} /> Tekrar
+                <Repeat size={14} /> Tekrar
               </button>
             </div>
             <p className="text-xs font-black uppercase tracking-widest text-neutral-400">Son Çıkan Sayı</p>

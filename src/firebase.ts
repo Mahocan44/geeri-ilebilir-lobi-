@@ -39,8 +39,9 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
-// Use robust persistent cache for Android WebView & Web clients
+// Use robust persistent cache and auto-detect long polling for iframe/sandbox and Android WebView clients
 export const db = initializeFirestore(app, {
+  experimentalAutoDetectLongPolling: true,
   localCache: persistentLocalCache({
     tabManager: persistentMultipleTabManager()
   })

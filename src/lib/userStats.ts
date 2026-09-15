@@ -9,7 +9,8 @@ export const TRACKED_GAME_TYPES: GameType[] = [
   'Bilgi Yarisi',
   '21 (Blackjack)',
   'Krallik Savaslari',
-  'Bereketli Ciftlik'
+  'Bereketli Ciftlik',
+  'Hafiza Oyunu'
 ];
 
 export const GAME_TYPE_CONFIG: Record<string, { label: string; color: string; badgeBg: string; textCol: string; borderCol: string; barCol: string }> = {
@@ -77,6 +78,14 @@ export const GAME_TYPE_CONFIG: Record<string, { label: string; color: string; ba
     borderCol: 'border-emerald-500/30',
     barCol: 'bg-emerald-500'
   },
+  'Hafiza Oyunu': {
+    label: 'Hafıza & Ses Düellosu',
+    color: 'purple',
+    badgeBg: 'bg-purple-500/20',
+    textCol: 'text-purple-300',
+    borderCol: 'border-purple-500/30',
+    barCol: 'bg-purple-500'
+  },
   'Genel': {
     label: 'Genel Sohbet',
     color: 'neutral',
@@ -98,7 +107,8 @@ export const DEFAULT_USER_STATS: UserStats = {
     'Bilgi Yarisi': { played: 0, won: 0 },
     '21 (Blackjack)': { played: 0, won: 0 },
     'Krallik Savaslari': { played: 0, won: 0 },
-    'Bereketli Ciftlik': { played: 0, won: 0 }
+    'Bereketli Ciftlik': { played: 0, won: 0 },
+    'Hafiza Oyunu': { played: 0, won: 0 }
   },
   recentHistory: []
 };
@@ -118,7 +128,9 @@ export function normalizeUserStats(rawStats?: any): UserStats {
     'Sesli Pist': { played: 0, won: 0 },
     'Bilgi Yarisi': { played: 0, won: 0 },
     '21 (Blackjack)': { played: 0, won: 0 },
-    'Krallik Savaslari': { played: 0, won: 0 }
+    'Krallik Savaslari': { played: 0, won: 0 },
+    'Bereketli Ciftlik': { played: 0, won: 0 },
+    'Hafiza Oyunu': { played: 0, won: 0 }
   };
 
   if (rawStats.byGameType && typeof rawStats.byGameType === 'object') {
@@ -308,6 +320,14 @@ export function calculateStatsSummary(stats?: UserStats): UserStatsSummary {
       icon: '🏰',
       unlocked: (norm.byGameType['Krallik Savaslari']?.won || 0) >= 1,
       progressText: `${Math.min(norm.byGameType['Krallik Savaslari']?.won || 0, 1)} / 1 Zafer`
+    },
+    {
+      id: 'memory_master',
+      title: 'Hafıza Şampiyonu',
+      description: 'Hafıza ve ses düellosunda galibiyet elde et.',
+      icon: '🧠',
+      unlocked: (norm.byGameType['Hafiza Oyunu']?.won || 0) >= 1,
+      progressText: `${Math.min(norm.byGameType['Hafiza Oyunu']?.won || 0, 1)} / 1 Zafer`
     }
   ];
 

@@ -3,8 +3,8 @@ import { Room, KatilKimState, KatilKimPlayer, UserProfile } from '../types';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { doc, updateDoc, collection, onSnapshot } from 'firebase/firestore';
 import { motion } from 'motion/react';
-import { Skull, Shield, HeartPulse, User, Moon, Sun, Vote, Eye, Target, X, Trophy, Volume2, VolumeX, HelpCircle } from 'lucide-react';
-import { announce, getTtsEnabled, setTtsEnabled } from '../lib/announcer';
+import { Skull, Shield, HeartPulse, User, Moon, Sun, Vote, Eye, Target, X, Trophy, HelpCircle } from 'lucide-react';
+import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { triggerHaptic } from '../lib/mobileApkUtils';
@@ -20,22 +20,12 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
   const [players, setPlayers] = useState<KatilKimPlayer[]>([]);
   const [showWinnerNotification, setShowWinnerNotification] = useState(false);
   const [focusedPlayerIndex, setFocusedPlayerIndex] = useState(0);
-  const [ttsActive, setTtsActive] = useState<boolean>(getTtsEnabled());
   const [showHelpModal, setShowHelpModal] = useState(false);
 
   const state = room.katilKimState;
   const isHost = room.createdBy === user.uid;
   const myPlayer = players.find(p => p.id === user.uid);
   const isDead = state?.deadPlayers?.includes(user.uid);
-
-  const toggleTts = () => {
-    const next = !ttsActive;
-    setTtsEnabled(next);
-    setTtsActive(next);
-    if (next) {
-      announce('Sesli anlatım açıldı.');
-    }
-  };
 
   useEffect(() => {
     if (state?.winner) {
@@ -77,7 +67,7 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
   const renderRoleName = (role: string) => {
     switch (role) {
       case 'katil': return 'Katil';
-      case 'mafya_babasi': return 'Mafya Babası';
+      case 'mafya_babasi': return 'Mafya Babası (2. Katil)';
       case 'polis': return 'Polis (Dedektif)';
       case 'doktor': return 'Doktor';
       case 'gozcu': return 'Gözcü';
@@ -226,7 +216,7 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
     if (state.nightActions?.investigateTarget) {
       const target = players.find(p => p.id === state.nightActions.investigateTarget);
       if (target) {
-        investigationResult = { target: target.id, isKiller: target.role === 'katil' };
+        investigationResult = { target: target.id, isKiller: target.role === 'katil' || target.role === 'mafya_babasi' };
       }
     }
 
@@ -504,7 +494,7 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
       case 'h':
       case 'H':
         e.preventDefault();
-        announce('Kısayollar: Ok tuşları ile oyuncular arasında gezin. Enter veya Boşluk ile işlem yap. S: Evre durumu. P: Oyuncu listesi.');
+        announce('Yardım: Gündüzleri tartışıp oylama yapın, geceleri ise özel rolünüzün gücünü kullanın.');
         return;
       default:
         return;
@@ -541,27 +531,14 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
       <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
         <div className="flex items-center gap-2">
           <span className="font-bold text-indigo-400">Katil Kim (Mafya)</span>
-          <span className="text-neutral-500">•</span>
-          <span className="text-neutral-400">Özet için <kbd className="px-1 py-0.5 bg-neutral-800 rounded text-indigo-300 font-mono">S</kbd>, Oyuncular için <kbd className="px-1 py-0.5 bg-neutral-800 rounded text-indigo-300 font-mono">P</kbd></span>
         </div>
         <div className="flex items-center gap-3">
           <button
-            onClick={toggleTts}
-            className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-colors ${
-              ttsActive ? 'bg-indigo-500/20 text-indigo-400 border border-indigo-500/40' : 'bg-neutral-800 text-neutral-400 hover:text-white'
-            }`}
-            aria-pressed={ttsActive}
-            aria-label="Sesli Anlatım"
-          >
-            {ttsActive ? <Volume2 size={13} /> : <VolumeX size={13} />}
-            <span>Sesli Anlatım: {ttsActive ? 'AÇIK' : 'KAPALI'}</span>
-          </button>
-          <button
             onClick={() => setShowHelpModal(true)}
-            className="p-1 text-neutral-400 hover:text-white rounded"
+            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
             aria-label="Yardım ve Kısayollar"
           >
-            <HelpCircle size={15} />
+            <HelpCircle size={16} />
           </button>
         </div>
       </div>
@@ -702,7 +679,8 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
                 }
               }
 
-              const showRole = state.winner || isMe || isPlayerDead;
+              const isTeammateKiller = (myPlayer?.role === 'katil' || myPlayer?.role === 'mafya_babasi') && (p.role === 'katil' || p.role === 'mafya_babasi');
+              const showRole = state.winner || isMe || isPlayerDead || isTeammateKiller;
 
               return (
                 <button
@@ -774,7 +752,7 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
           <h4 id="history-heading" className="text-xs font-black uppercase tracking-widest text-neutral-500">
             Köy Günlüğü
           </h4>
-          <div className="bg-neutral-900 border border-white/5 rounded-2xl p-4 max-h-48 overflow-y-auto space-y-1.5 custom-scrollbar" role="log">
+          <div className="bg-neutral-900 border border-white/5 rounded-2xl p-4 max-h-48 overflow-y-auto space-y-1.5 custom-scrollbar focus:ring-2 focus:ring-indigo-400 focus:outline-none" role="region" aria-label="Köy Günlüğü Geçmişi" tabIndex={0}>
             {state.logs?.slice().reverse().map((log, i) => (
               <p key={i} className="text-xs text-neutral-400 font-medium">
                 <span className="text-indigo-400 mr-2 font-bold">›</span>
@@ -823,6 +801,12 @@ export const KatilKimGame: React.FC<KatilKimGameProps> = ({ room, user, allUsers
               </button>
             </div>
             <div className="space-y-3 text-sm text-neutral-300">
+              <div className="p-3 bg-neutral-800/80 rounded-xl border border-white/5 space-y-1.5 text-xs">
+                <p className="font-bold text-amber-400">🎭 Rol Dağılım Kuralları:</p>
+                <p>• <strong>7 veya daha az oyuncu:</strong> 1 Katil bulunur.</p>
+                <p>• <strong>8 veya daha fazla oyuncu:</strong> 2 Katil (Katil + Mafya Babası) bulunur.</p>
+                <p>• <strong>Özel Roller:</strong> Polis (Dedektif), Doktor, Avcı, Gözcü ve Siviller (Köylü).</p>
+              </div>
               <div className="flex justify-between py-1 border-b border-white/5">
                 <span className="font-bold">Ok Tuşları</span>
                 <span className="text-neutral-400">Oyuncular arasında gezin</span>
