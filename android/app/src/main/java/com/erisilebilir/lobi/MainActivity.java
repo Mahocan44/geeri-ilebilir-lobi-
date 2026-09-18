@@ -31,13 +31,21 @@ public class MainActivity extends BridgeActivity {
         // Android runtime audio permissions request
         requestAudioPermissions();
 
-        // Configure WebView for WebRTC audio playback & Native TTS JS Interface
+        // Configure WebView for WebRTC audio playback, popups & Native TTS JS Interface
         if (getBridge() != null && getBridge().getWebView() != null) {
             appWebView = getBridge().getWebView();
             appWebView.getSettings().setMediaPlaybackRequiresUserGesture(false);
             appWebView.getSettings().setJavaScriptEnabled(true);
             appWebView.getSettings().setDomStorageEnabled(true);
             appWebView.getSettings().setDatabaseEnabled(true);
+            appWebView.getSettings().setJavaScriptCanOpenWindowsAutomatically(true);
+            appWebView.getSettings().setSupportMultipleWindows(true);
+
+            // Enable third party cookies for Firebase & OAuth state consistency
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+                android.webkit.CookieManager.getInstance().setAcceptThirdPartyCookies(appWebView, true);
+            }
+
             appWebView.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override
                 public void onPermissionRequest(final android.webkit.PermissionRequest request) {
@@ -49,6 +57,18 @@ public class MainActivity extends BridgeActivity {
                             }
                         });
                     }
+                }
+
+                @Override
+                public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, android.os.Message resultMsg) {
+                    WebView.HitTestResult result = view.getHitTestResult();
+                    String data = result.getExtra();
+                    if (data != null && (data.startsWith("http://") || data.startsWith("https://"))) {
+                        android.content.Intent browserIntent = new android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(data));
+                        view.getContext().startActivity(browserIntent);
+                        return true;
+                    }
+                    return super.onCreateWindow(view, isDialog, isUserGesture, resultMsg);
                 }
             });
             appWebView.addJavascriptInterface(new NativeTTSInterface(), "AndroidTTS");

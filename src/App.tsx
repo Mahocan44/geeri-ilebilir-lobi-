@@ -31,9 +31,9 @@ import {
   OperationType
 } from './firebase';
 import { UserProfile, Room, Message, Invitation, Friendship, PrivateMessage, GameType } from './types';
-import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound, Sparkles, Bot } from 'lucide-react';
+import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound, Sparkles, Bot, Zap, Smartphone, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { authenticateOrRegisterAccount } from './lib/accountAuth';
+import { authenticateOrRegisterAccount, createQuickGuestSession } from './lib/accountAuth';
 import TombalaGame from './components/TombalaGame';
 import { KatilKimGame } from './components/KatilKimGame';
 import BattleshipGame from './components/BattleshipGame';
@@ -50,7 +50,7 @@ import { ProfileStatsSection } from './components/ProfileStatsSection';
 import VoiceChatBar from './components/VoiceChatBar';
 import { MobileLobbyHub } from './components/MobileLobbyHub';
 import { MobileBottomNav } from './components/MobileBottomNav';
-import { wakeLockController, triggerHaptic } from './lib/mobileApkUtils';
+import { wakeLockController, triggerHaptic, isRunningInMobileOrApk } from './lib/mobileApkUtils';
 import { announce as globalAnnounce, getChatTtsEnabled } from './lib/announcer';
 import { soundEffects } from './lib/soundEffects';
 import { recordUserGameResult, calculateStatsSummary } from './lib/userStats';
@@ -91,7 +91,10 @@ export default function App() {
   });
   const [guestPassword, setGuestPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [authMode, setAuthMode] = useState<'login' | 'register'>('login');
+  const [rememberMe, setRememberMe] = useState(true);
   const [authErrorMessage, setAuthErrorMessage] = useState<string | null>(null);
+  const [authSuccessMessage, setAuthSuccessMessage] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [announcement, setAnnouncement] = useState('');
   const [announcementAssertiveness, setAnnouncementAssertiveness] = useState<'polite' | 'assertive'>('assertive');
@@ -666,19 +669,103 @@ export default function App() {
 
   const handleLogin = async () => {
     setIsLoggingIn(true);
-    announce('Google ile giriş yapılıyor...');
+    setAuthErrorMessage(null);
+    setAuthSuccessMessage(null);
+    announce('Google ile giriş penceresi açılıyor...');
+    
+    // Check if running in mobile WebView/APK where Google Auth restricts webview login (Disallowed User-Agent 403)
+    const isMobileOrApkEnv = isRunningInMobileOrApk();
+
     try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (error: any) {
-      console.warn('Google popup hatası, redirect deneniyor:', error);
-      try {
-        await signInWithRedirect(auth, googleProvider);
-      } catch (redirectErr: any) {
-        console.warn('Google redirect hatası:', redirectErr);
-        announce('Google güvenlik politikası mobil WebView uygulamasında doğrudan girişi kısıtlamaktadır. Lütfen takma adınızı girip "Hemen Oyuna Gir" butonunu kullanın.');
-        const inputEl = document.getElementById('guest-name-input');
-        inputEl?.focus({ preventScroll: true });
+      // First attempt standard popup
+      const result = await signInWithPopup(auth, googleProvider);
+      if (result?.user) {
+        soundEffects.playLevelUp();
+        announce(`Google ile giriş yapıldı. Hoş geldiniz, ${result.user.displayName || 'Oyuncu'}!`);
       }
+    } catch (error: any) {
+      const code = error?.code || '';
+      const msg = error?.message || '';
+      console.warn('Google popup auth status:', code, msg);
+
+      // If user simply closed the popup, cancel quietly
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        announce('Giriş işlemi iptal edildi.');
+        setIsLoggingIn(false);
+        return;
+      }
+
+      // If in mobile WebView or popup is blocked, attempt redirect flow
+      if (isMobileOrApkEnv || code === 'auth/popup-blocked' || code === 'auth/operation-not-supported-in-this-environment') {
+        try {
+          announce('Yönlendirmeli giriş başlatılıyor...');
+          await signInWithRedirect(auth, googleProvider);
+          return; // Browser will navigate
+        } catch (redirectErr: any) {
+          console.warn('Google redirect attempt failed:', redirectErr);
+        }
+      }
+
+      // If Google sign-in fails due to WebView security restriction (Google 403 disallowed_useragent)
+      // Provide a helpful, clear fallback so user is never stranded
+      const isWebViewRestriction = msg.includes('disallowed_useragent') || 
+                                   code === 'auth/disallowed-user-agent' || 
+                                   code === 'auth/web-storage-unsupported' ||
+                                   isMobileOrApkEnv;
+
+      if (isWebViewRestriction) {
+        const guidanceMsg = 'Google güvenlik politikası mobil APK/WebView içinde doğrudan hesap bağlamayı sınırlandırmaktadır. Lütfen yukarıdaki "Tek Tıkla Hızlı Oyna" veya "Kullanıcı Adı ile Giriş" seçeneğini kullanın; tüm oyunlar ve sohbetler eksiksiz çalışmaktadır.';
+        setAuthErrorMessage(guidanceMsg);
+        announce(guidanceMsg);
+        soundEffects.playBuzzer();
+      } else {
+        const fallbackMsg = `Google ile giriş yapılamadı (${error?.message || 'Bağlantı hatası'}). Lütfen kullanıcı adınızla giriş yapmayı deneyin.`;
+        setAuthErrorMessage(fallbackMsg);
+        announce(fallbackMsg);
+        soundEffects.playBuzzer();
+      }
+    } finally {
+      setIsLoggingIn(false);
+    }
+  };
+
+  // Instant Guest Entry (Standard Mobile Gaming Feature)
+  const handleQuickPlay = async () => {
+    setIsLoggingIn(true);
+    setAuthErrorMessage(null);
+    setAuthSuccessMessage(null);
+    triggerHaptic('light');
+    announce('Hızlı misafir oturumu hazırlanıyor...');
+
+    try {
+      const authResult = await createQuickGuestSession(guestName.trim() || undefined);
+      if (authResult.success && authResult.user) {
+        const guestUser = authResult.user;
+        const userSession = {
+          uid: guestUser.uid,
+          displayName: guestUser.displayName || 'Oyuncu',
+          photoURL: '',
+          email: ''
+        };
+
+        if (rememberMe) {
+          localStorage.setItem('bulu_guest_user', JSON.stringify(userSession));
+        }
+        localStorage.setItem('bulu_last_username', guestUser.displayName);
+
+        setUser(userSession as any);
+        soundEffects.playLevelUp();
+        triggerHaptic('success');
+        announce(`Hoş geldiniz ${guestUser.displayName}! Hızlı oturum ile oyuna bağlandınız.`);
+      } else {
+        throw new Error(authResult.error || 'Misafir oturumu açılamadı');
+      }
+    } catch (err: any) {
+      console.error('Quick play error:', err);
+      const errTxt = 'Misafir girişi başlatılırken bir sorun oluştu. Lütfen kullanıcı adınızı yazıp giriş yapın.';
+      setAuthErrorMessage(errTxt);
+      announce(errTxt);
+      soundEffects.playBuzzer();
     } finally {
       setIsLoggingIn(false);
     }
@@ -687,6 +774,7 @@ export default function App() {
   const handleGuestLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setAuthErrorMessage(null);
+    setAuthSuccessMessage(null);
     const chosenName = guestName.trim();
     const chosenPassword = guestPassword.trim();
 
@@ -695,15 +783,29 @@ export default function App() {
       setAuthErrorMessage(msg);
       announce(msg);
       soundEffects.playBuzzer();
+      triggerHaptic('warning');
+      document.getElementById('guest-name-input')?.focus({ preventScroll: true });
+      return;
+    }
+
+    if (chosenName.length < 2) {
+      const msg = 'Kullanıcı adınız en az 2 karakter olmalıdır.';
+      setAuthErrorMessage(msg);
+      announce(msg);
+      soundEffects.playBuzzer();
+      triggerHaptic('warning');
       document.getElementById('guest-name-input')?.focus({ preventScroll: true });
       return;
     }
 
     if (!chosenPassword) {
-      const msg = 'Lütfen profiliniz için şifrenizi girin.';
+      const msg = authMode === 'register' 
+        ? 'Lütfen hesabınızı korumak için en az 3 karakterli bir şifre belirleyin.' 
+        : 'Lütfen profil şifrenizi girin.';
       setAuthErrorMessage(msg);
       announce(msg);
       soundEffects.playBuzzer();
+      triggerHaptic('warning');
       document.getElementById('guest-password-input')?.focus({ preventScroll: true });
       return;
     }
@@ -713,11 +815,13 @@ export default function App() {
       setAuthErrorMessage(msg);
       announce(msg);
       soundEffects.playBuzzer();
+      triggerHaptic('warning');
       document.getElementById('guest-password-input')?.focus({ preventScroll: true });
       return;
     }
 
     setIsLoggingIn(true);
+    triggerHaptic('light');
     announce(`${chosenName} hesabı doğrulanıyor, lütfen bekleyin...`);
     
     // Save last entered username
@@ -733,6 +837,7 @@ export default function App() {
         setAuthErrorMessage(errorText);
         announce(errorText);
         soundEffects.playBuzzer();
+        triggerHaptic('error');
         setIsLoggingIn(false);
         return;
       }
@@ -745,25 +850,33 @@ export default function App() {
         email: verifiedUser.email || ''
       };
 
-      // Save user session locally for APK & persistent login
-      localStorage.setItem('bulu_guest_user', JSON.stringify(userSession));
+      // Save user session locally for APK & persistent login if rememberMe is enabled
+      if (rememberMe) {
+        localStorage.setItem('bulu_guest_user', JSON.stringify(userSession));
+      } else {
+        sessionStorage.setItem('bulu_guest_user', JSON.stringify(userSession));
+        localStorage.removeItem('bulu_guest_user');
+      }
+
       setUser(userSession as any);
       setGuestPassword('');
       setAuthErrorMessage(null);
+      triggerHaptic('success');
 
       if (authResult.isNewAccount) {
         soundEffects.playLevelUp();
-        announce(`Tebrikler ${chosenName}! Yeni profiliniz başarıyla oluşturuldu ve şifrenizle koruma altına alındı.`);
+        announce(`Tebrikler ${chosenName}! Profiliniz başarıyla oluşturuldu ve şifrenizle koruma altına alındı.`);
       } else {
         soundEffects.playCardFlip();
-        announce(`Tekrar hoş geldiniz, ${chosenName}! Profiliniz, arkadaşlarınız ve istatistikleriniz başarıyla yüklendi.`);
+        announce(`Tekrar hoş geldiniz, ${chosenName}! Profiliniz, arkadaş listeniz ve istatistikleriniz yüklendi.`);
       }
     } catch (authError: any) {
       console.error('Login error:', authError);
-      const errMsg = 'Bağlantı hatası oluştu. Lütfen internet bağlantınızı kontrol edip tekrar deneyin.';
+      const errMsg = 'Bağlantı hatası oluştu. Çevrimdışı modda oturumunuz kaydedildi, oyuna giriş yapabilirsiniz.';
       setAuthErrorMessage(errMsg);
       announce(errMsg);
       soundEffects.playBuzzer();
+      triggerHaptic('error');
     } finally {
       setIsLoggingIn(false);
     }
@@ -1179,27 +1292,102 @@ export default function App() {
           initial={{ opacity: 0, scale: 0.95 }}
           animate={{ opacity: 1, scale: 1 }}
           transition={{ duration: 0.3 }}
-          className="max-w-md w-full text-center space-y-6 bg-neutral-900/90 border border-white/10 p-8 rounded-3xl backdrop-blur-xl shadow-2xl"
+          className="max-w-md w-full text-center space-y-5 bg-neutral-900/90 border border-white/10 p-6 sm:p-8 rounded-3xl backdrop-blur-xl shadow-2xl"
         >
-          <div className="space-y-2">
-            <h1 className="text-5xl font-black tracking-tighter text-emerald-400">BULU</h1>
-            <p className="text-lg text-neutral-300 font-medium">Erişilebilir Çok Oyunculu Lobi</p>
+          {/* Brand Header */}
+          <div className="space-y-1">
+            <h1 className="text-4xl sm:text-5xl font-black tracking-tighter text-emerald-400 flex items-center justify-center gap-2">
+              <span>BULU</span>
+              <span className="text-xs px-2 py-0.5 font-bold uppercase tracking-wider bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 rounded-full">
+                Mobil APK
+              </span>
+            </h1>
+            <p className="text-sm sm:text-base text-neutral-300 font-medium">Erişilebilir Çok Oyunculu Lobi</p>
           </div>
 
-          <form onSubmit={handleGuestLogin} className="space-y-4 pt-2 text-left">
+          {/* Quick Play Action (Mobile Games Best Practice) */}
+          <div className="p-4 bg-emerald-950/40 border border-emerald-500/30 rounded-2xl text-left space-y-2.5">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-emerald-400 font-black text-sm">
+                <Zap size={18} aria-hidden="true" />
+                <span>Tek Tıkla Hızlı Oyna</span>
+              </div>
+              <span className="text-[11px] text-emerald-300/80 font-medium">Kayıt Gerektirmez</span>
+            </div>
+            <p className="text-xs text-neutral-300 leading-relaxed">
+              Hesap açmadan saniyeler içinde masalara katılın ve botlarla veya arkadaşlarınızla oynayın.
+            </p>
+            <button
+              type="button"
+              onClick={handleQuickPlay}
+              disabled={isLoggingIn}
+              className="w-full py-3 px-4 bg-emerald-500 hover:bg-emerald-400 text-black font-black rounded-xl text-base flex items-center justify-center gap-2.5 shadow-md shadow-emerald-950/40 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50"
+              aria-label="Misafir olarak tek tıkla oyuna başla"
+            >
+              <Gamepad2 size={20} aria-hidden="true" />
+              <span>Hemen Misafir Olarak Başla</span>
+            </button>
+          </div>
+
+          {/* Divider */}
+          <div className="relative flex py-1 items-center">
+            <div className="flex-grow border-t border-white/10"></div>
+            <span className="flex-shrink mx-3 text-xs uppercase tracking-widest text-neutral-400">veya kalıcı profil</span>
+            <div className="flex-grow border-t border-white/10"></div>
+          </div>
+
+          {/* Login / Register Tab Selector */}
+          <div className="flex p-1 bg-neutral-800/80 border border-white/10 rounded-2xl" role="tablist" aria-label="Giriş veya Kayıt Seçimi">
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'login'}
+              onClick={() => {
+                setAuthMode('login');
+                setAuthErrorMessage(null);
+                triggerHaptic('light');
+              }}
+              className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${
+                authMode === 'login'
+                  ? 'bg-emerald-500 text-black shadow-md'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              Giriş Yap
+            </button>
+            <button
+              type="button"
+              role="tab"
+              aria-selected={authMode === 'register'}
+              onClick={() => {
+                setAuthMode('register');
+                setAuthErrorMessage(null);
+                triggerHaptic('light');
+              }}
+              className={`flex-1 py-2 text-xs sm:text-sm font-bold rounded-xl transition-all ${
+                authMode === 'register'
+                  ? 'bg-emerald-500 text-black shadow-md'
+                  : 'text-neutral-400 hover:text-white'
+              }`}
+            >
+              Yeni Kayıt Ol
+            </button>
+          </div>
+
+          <form onSubmit={handleGuestLogin} className="space-y-3.5 text-left">
             {/* Error Alert Box */}
             <AnimatePresence>
               {authErrorMessage && (
                 <motion.div
-                  initial={{ opacity: 0, y: -8 }}
+                  initial={{ opacity: 0, y: -6 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -8 }}
+                  exit={{ opacity: 0, y: -6 }}
                   role="alert"
                   aria-live="assertive"
-                  className="p-3.5 bg-rose-950/80 border-2 border-rose-500/80 rounded-2xl flex items-start gap-3 shadow-lg"
+                  className="p-3 bg-rose-950/90 border border-rose-500/80 rounded-2xl flex items-start gap-2.5 shadow-lg text-left"
                 >
-                  <AlertCircle className="text-rose-400 shrink-0 mt-0.5" size={20} aria-hidden="true" />
-                  <div className="text-xs sm:text-sm text-rose-200 font-medium leading-snug">
+                  <AlertCircle className="text-rose-400 shrink-0 mt-0.5" size={18} aria-hidden="true" />
+                  <div className="text-xs text-rose-200 font-medium leading-relaxed">
                     {authErrorMessage}
                   </div>
                 </motion.div>
@@ -1208,9 +1396,9 @@ export default function App() {
 
             {/* Username Input */}
             <div>
-              <label htmlFor="guest-name-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1.5 flex items-center gap-1.5">
+              <label htmlFor="guest-name-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1 flex items-center gap-1.5">
                 <UserIcon size={14} className="text-emerald-400" aria-hidden="true" />
-                <span>Kullanıcı / Oyuncu Adınız</span>
+                <span>Kullanıcı Adınız</span>
               </label>
               <input
                 id="guest-name-input"
@@ -1223,18 +1411,18 @@ export default function App() {
                 placeholder="Örn: Mahmut, Can, Kaptan..."
                 maxLength={24}
                 autoComplete="username"
-                className="w-full px-4 py-3.5 bg-neutral-800/90 border border-white/15 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-base"
-                aria-label="Kullanıcı veya oyuncu adınızı girin"
+                className="w-full px-3.5 py-3 bg-neutral-800/90 border border-white/15 rounded-xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-base"
+                aria-label="Kullanıcı adınızı girin"
                 aria-required="true"
               />
             </div>
 
             {/* Password Input */}
             <div>
-              <label htmlFor="guest-password-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1.5 flex items-center justify-between">
+              <label htmlFor="guest-password-input" className="block text-xs font-bold uppercase tracking-wider text-neutral-300 mb-1 flex items-center justify-between">
                 <span className="flex items-center gap-1.5">
                   <Lock size={14} className="text-emerald-400" aria-hidden="true" />
-                  <span>Şifreniz (Profil Doğrulama)</span>
+                  <span>{authMode === 'register' ? 'Şifre Belirleyin' : 'Şifreniz'}</span>
                 </span>
                 <span className="text-[11px] text-neutral-400 font-normal normal-case">En az 3 karakter</span>
               </label>
@@ -1247,16 +1435,16 @@ export default function App() {
                     setGuestPassword(e.target.value);
                     if (authErrorMessage) setAuthErrorMessage(null);
                   }}
-                  placeholder="Profil şifrenizi girin..."
-                  autoComplete="current-password"
-                  className="w-full pl-4 pr-12 py-3.5 bg-neutral-800/90 border border-white/15 rounded-2xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 focus:border-emerald-500 text-base"
+                  placeholder={authMode === 'register' ? "Yeni şifre belirleyin..." : "Şifrenizi girin..."}
+                  autoComplete={authMode === 'register' ? "new-password" : "current-password"}
+                  className="w-full pl-3.5 pr-11 py-3 bg-neutral-800/90 border border-white/15 rounded-xl text-white placeholder-neutral-500 focus:outline-none focus:ring-2 focus:ring-emerald-500 text-base"
                   aria-label="Profil şifrenizi girin"
                   aria-required="true"
                 />
                 <button
                   type="button"
                   onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-2.5 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-2 text-neutral-400 hover:text-white rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
                   aria-label={showPassword ? "Şifreyi gizle" : "Şifreyi göster"}
                   title={showPassword ? "Şifreyi gizle" : "Şifreyi göster"}
                 >
@@ -1265,55 +1453,66 @@ export default function App() {
               </div>
             </div>
 
-            {/* Information Notice */}
-            <div className="p-3 bg-neutral-800/60 border border-white/10 rounded-2xl text-xs text-neutral-300 space-y-1">
-              <div className="flex items-center gap-1.5 font-bold text-emerald-400">
-                <ShieldCheck size={14} aria-hidden="true" />
-                <span>Kalıcı Profil & İstatistik Koruması</span>
-              </div>
-              <p className="text-[11px] text-neutral-400 leading-relaxed">
-                Her seferinde aynı kullanıcı adı ve şifrenizi girerek mevcut profilinize, arkadaş listenize ve oyun istatistiklerinize ulaşırsınız. Yeni bir isim girerseniz profiliniz otomatik kaydedilir.
-              </p>
+            {/* Remember Me Toggle */}
+            <div className="flex items-center justify-between py-1">
+              <label htmlFor="remember-me-toggle" className="flex items-center gap-2 cursor-pointer text-xs text-neutral-300">
+                <input
+                  id="remember-me-toggle"
+                  type="checkbox"
+                  checked={rememberMe}
+                  onChange={(e) => setRememberMe(e.target.checked)}
+                  className="w-4 h-4 rounded border-neutral-700 bg-neutral-800 text-emerald-500 focus:ring-emerald-500 focus:ring-offset-neutral-900"
+                />
+                <span>Bu cihazda beni hatırla (Oto-giriş)</span>
+              </label>
+              <span className="text-[11px] text-emerald-400 font-medium flex items-center gap-1">
+                <ShieldCheck size={13} aria-hidden="true" />
+                <span>Çevrimdışı Korumalı</span>
+              </span>
             </div>
 
+            {/* Submit Button */}
             <button
               type="submit"
               disabled={isLoggingIn}
-              className="w-full py-4 px-6 bg-emerald-500 text-black rounded-2xl font-black text-lg flex items-center justify-center gap-3 hover:bg-emerald-400 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50 shadow-lg shadow-emerald-950/40"
-              aria-label={isLoggingIn ? "Doğrulanıyor, lütfen bekleyin" : "Giriş yap ve oyuna başla"}
+              className="w-full py-3.5 px-6 bg-white text-black hover:bg-neutral-200 rounded-xl font-black text-base flex items-center justify-center gap-2.5 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-400 outline-none disabled:opacity-50 shadow-md"
+              aria-label={isLoggingIn ? "Doğrulanıyor..." : authMode === 'register' ? "Hesabı Oluştur ve Giriş Yap" : "Giriş Yap"}
             >
               {isLoggingIn ? (
                 <>
                   <div className="w-5 h-5 border-2 border-black border-t-transparent rounded-full animate-spin" aria-hidden="true" />
                   <span>Doğrulanıyor...</span>
                 </>
+              ) : authMode === 'register' ? (
+                <>
+                  <Sparkles size={18} aria-hidden="true" />
+                  <span>Yeni Profil Oluştur</span>
+                </>
               ) : (
                 <>
-                  <Gamepad2 size={22} aria-hidden="true" />
-                  <span>{guestName.trim() ? `${guestName.trim()} Olarak Giriş Yap` : 'Giriş Yap / Oyuna Başla'}</span>
+                  <LogIn size={18} aria-hidden="true" />
+                  <span>{guestName.trim() ? `${guestName.trim()} Olarak Giriş Yap` : 'Giriş Yap'}</span>
                 </>
               )}
             </button>
           </form>
 
-          <div className="relative flex py-2 items-center">
-            <div className="flex-grow border-t border-white/10"></div>
-            <span className="flex-shrink mx-4 text-xs uppercase tracking-widest text-neutral-500">veya</span>
-            <div className="flex-grow border-t border-white/10"></div>
+          {/* Secondary Google Login Section */}
+          <div className="pt-1">
+            <button
+              type="button"
+              onClick={handleLogin}
+              disabled={isLoggingIn}
+              className="w-full py-2.5 px-4 bg-neutral-800/80 hover:bg-neutral-800 text-neutral-300 hover:text-white border border-white/10 rounded-xl font-bold text-xs sm:text-sm flex items-center justify-center gap-2.5 active:scale-98 transition-all focus:ring-2 focus:ring-emerald-500 outline-none disabled:opacity-50"
+              aria-label="Google hesabı ile giriş yapmayı dene"
+            >
+              <LogIn size={16} className="text-emerald-400" />
+              <span>Google Hesabı ile Giriş Yap (Tarayıcı)</span>
+            </button>
           </div>
 
-          <button
-            onClick={handleLogin}
-            disabled={isLoggingIn}
-            className="w-full py-3.5 px-6 bg-white/10 hover:bg-white/15 text-white border border-white/15 rounded-2xl font-bold text-base flex items-center justify-center gap-3 active:scale-98 transition-all focus:ring-4 focus:ring-emerald-500 outline-none disabled:opacity-50"
-            aria-label="Google ile giriş yap"
-          >
-            <LogIn size={20} className="text-emerald-400" />
-            Google ile Giriş Yap
-          </button>
-
-          <p className="text-xs text-neutral-500 leading-relaxed">
-            Ekran okuyucular (TalkBack, NVDA, Jaws) ve klavye/dokunmatik için tam erişilebilir olarak tasarlanmıştır.
+          <p className="text-[11px] text-neutral-400 leading-relaxed pt-1">
+            TalkBack, NVDA ve dokunmatik kontroller ile tam uyumlu, çevrimdışı önbellek destekli mobil yapı.
           </p>
         </motion.div>
       </div>

@@ -13,11 +13,14 @@ import {
 } from 'firebase/auth';
 import { 
   initializeFirestore, 
+  getFirestore,
+  memoryLocalCache,
   persistentLocalCache, 
   persistentMultipleTabManager,
   doc, 
   setDoc, 
   getDoc, 
+  getDocFromCache,
   collection, 
   query, 
   orderBy, 
@@ -39,13 +42,29 @@ import firebaseConfig from '../firebase-applet-config.json';
 const app = initializeApp(firebaseConfig);
 export const auth = getAuth(app);
 
-// Use robust persistent cache and auto-detect long polling for iframe/sandbox and Android WebView clients
-export const db = initializeFirestore(app, {
-  experimentalAutoDetectLongPolling: true,
-  localCache: persistentLocalCache({
-    tabManager: persistentMultipleTabManager()
-  })
-}, firebaseConfig.firestoreDatabaseId);
+// Use robust Firestore initialization with fallback to memoryLocalCache or getFirestore if IndexedDB fails
+let firestoreDb: any;
+try {
+  firestoreDb = initializeFirestore(app, {
+    experimentalAutoDetectLongPolling: true,
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager()
+    })
+  }, firebaseConfig.firestoreDatabaseId);
+} catch (initErr) {
+  console.warn('Persistent cache init failed, falling back to memory cache:', initErr);
+  try {
+    firestoreDb = initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+      localCache: memoryLocalCache()
+    }, firebaseConfig.firestoreDatabaseId);
+  } catch (memErr) {
+    console.warn('Memory cache init failed, falling back to getFirestore:', memErr);
+    firestoreDb = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+  }
+}
+
+export const db = firestoreDb;
 
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
@@ -61,6 +80,7 @@ export {
   doc, 
   setDoc, 
   getDoc, 
+  getDocFromCache,
   collection, 
   query, 
   orderBy, 

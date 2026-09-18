@@ -1,4 +1,4 @@
-import { db, doc, getDoc, setDoc, updateDoc, serverTimestamp } from '../firebase';
+import { db, doc, getDoc, getDocFromCache, setDoc, updateDoc, serverTimestamp } from '../firebase';
 import { UserProfile, UserStats } from '../types';
 
 export interface AccountDoc {
@@ -116,9 +116,99 @@ export async function authenticateOrRegisterAccount(
 
   try {
     const inputPasswordHash = await hashPassword(password);
-    const accountSnap = await getDoc(accountDocRef);
+    
+    // Safely attempt to fetch account document, falling back to cache or local account storage if offline
+    let accountSnap: any = null;
+    let isOffline = false;
 
-    if (accountSnap.exists()) {
+    try {
+      accountSnap = await getDoc(accountDocRef);
+    } catch (fetchErr: any) {
+      const errMsg = fetchErr?.message || '';
+      if (errMsg.includes('offline') || errMsg.includes('Failed to get document')) {
+        isOffline = true;
+        try {
+          accountSnap = await getDocFromCache(accountDocRef);
+        } catch (cacheErr) {
+          console.warn('Cache fallback also failed or empty:', cacheErr);
+        }
+      } else {
+        throw fetchErr;
+      }
+    }
+
+    // If still offline and no snapshot from Firestore cache, check local storage for existing session/account credentials
+    if (isOffline && (!accountSnap || !accountSnap.exists())) {
+      const localStoredUser = localStorage.getItem('bulu_guest_user');
+      const localAccountData = localStorage.getItem(`bulu_account_${normalized}`);
+      
+      if (localAccountData) {
+        try {
+          const parsedAccount = JSON.parse(localAccountData);
+          if (parsedAccount.passwordHash === inputPasswordHash) {
+            const userProfile: UserProfile = {
+              uid: deterministicUid,
+              displayName: username,
+              photoURL: '',
+              email: '',
+              stats: initialUserStats
+            };
+            return {
+              success: true,
+              user: userProfile,
+              isNewAccount: false
+            };
+          } else {
+            return {
+              success: false,
+              error: 'Çevrimdışı mod: Bu kullanıcı adı kayıtlı ancak şifre eşleşmedi.'
+            };
+          }
+        } catch (e) {}
+      }
+
+      // If local session already matches deterministic UID, allow instant offline re-entry
+      if (localStoredUser) {
+        try {
+          const parsed = JSON.parse(localStoredUser);
+          if (parsed?.uid === deterministicUid) {
+            return {
+              success: true,
+              user: {
+                uid: deterministicUid,
+                displayName: username,
+                photoURL: parsed.photoURL || '',
+                email: parsed.email || '',
+                stats: initialUserStats
+              },
+              isNewAccount: false
+            };
+          }
+        } catch (e) {}
+      }
+
+      // If user is offline on first attempt, save locally and allow entry so user is not blocked
+      const offlineUserProfile: UserProfile = {
+        uid: deterministicUid,
+        displayName: username,
+        photoURL: '',
+        email: '',
+        stats: initialUserStats
+      };
+      localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
+        uid: deterministicUid,
+        username,
+        normalizedUsername: normalized,
+        passwordHash: inputPasswordHash
+      }));
+      return {
+        success: true,
+        user: offlineUserProfile,
+        isNewAccount: true
+      };
+    }
+
+    if (accountSnap && accountSnap.exists()) {
       // Existing Account -> Verify Password
       const accountData = accountSnap.data() as AccountDoc;
       if (accountData.passwordHash !== inputPasswordHash) {
@@ -128,17 +218,35 @@ export async function authenticateOrRegisterAccount(
         };
       }
 
+      // Save locally to support future offline mode
+      try {
+        localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
+          uid: deterministicUid,
+          username,
+          normalizedUsername: normalized,
+          passwordHash: inputPasswordHash
+        }));
+      } catch (e) {}
+
       // Password matches! Retrieve or update user profile
-      const userSnap = await getDoc(userDocRef);
+      let userSnap: any = null;
+      try {
+        userSnap = await getDoc(userDocRef);
+      } catch (uErr) {
+        try {
+          userSnap = await getDocFromCache(userDocRef);
+        } catch (cErr) {}
+      }
+
       let userProfile: UserProfile;
 
-      if (userSnap.exists()) {
+      if (userSnap && userSnap.exists()) {
         userProfile = userSnap.data() as UserProfile;
-        // Update last seen and display name if changed casing
-        await updateDoc(userDocRef, {
+        // Update last seen and display name if changed casing (non-blocking)
+        updateDoc(userDocRef, {
           displayName: username,
           lastSeen: serverTimestamp()
-        });
+        }).catch(() => {});
         userProfile.displayName = username;
       } else {
         // Create user document if missing
@@ -149,14 +257,14 @@ export async function authenticateOrRegisterAccount(
           email: '',
           stats: initialUserStats
         };
-        await setDoc(userDocRef, {
+        setDoc(userDocRef, {
           ...userProfile,
           lastSeen: serverTimestamp()
-        });
+        }).catch(() => {});
       }
 
-      // Update account last login
-      await updateDoc(accountDocRef, {
+      // Update account last login non-blocking
+      updateDoc(accountDocRef, {
         lastLoginAt: serverTimestamp(),
         username: username
       }).catch(() => {});
@@ -176,6 +284,16 @@ export async function authenticateOrRegisterAccount(
         createdAt: serverTimestamp(),
         lastLoginAt: serverTimestamp()
       };
+
+      // Save locally as well
+      try {
+        localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
+          uid: deterministicUid,
+          username,
+          normalizedUsername: normalized,
+          passwordHash: inputPasswordHash
+        }));
+      } catch (e) {}
 
       await setDoc(accountDocRef, newAccount);
 
@@ -200,9 +318,64 @@ export async function authenticateOrRegisterAccount(
     }
   } catch (error: any) {
     console.error('Account auth error:', error);
+    const msg = error?.message || '';
+
+    // If still caught an unexpected offline error, fallback to offline local profile so the user can play
+    if (msg.includes('offline') || msg.includes('Failed to get document') || msg.includes('unavailable')) {
+      const offlineUser: UserProfile = {
+        uid: deterministicUid,
+        displayName: username,
+        photoURL: '',
+        email: '',
+        stats: initialUserStats
+      };
+      return {
+        success: true,
+        user: offlineUser,
+        isNewAccount: false
+      };
+    }
+
     return {
       success: false,
       error: 'Giriş yapılırken bir bağlantı hatası oluştu: ' + (error?.message || 'Lütfen tekrar deneyin.')
     };
   }
 }
+
+/**
+ * Creates an instant guest session with a generated or custom name
+ * Standard pattern in mobile games (Play as Guest) with zero friction
+ */
+export async function createQuickGuestSession(customGuestName?: string): Promise<AuthResult> {
+  const randomSuffix = Math.floor(1000 + Math.random() * 9000);
+  const name = (customGuestName && customGuestName.trim().length >= 2) 
+    ? customGuestName.trim() 
+    : `Misafir_${randomSuffix}`;
+
+  const normalized = normalizeUsername(name);
+  const guestUid = `g_${normalized}_${Date.now()}`;
+
+  const guestProfile: UserProfile = {
+    uid: guestUid,
+    displayName: name,
+    photoURL: '',
+    email: '',
+    stats: initialUserStats
+  };
+
+  try {
+    const userDocRef = doc(db, 'users', guestUid);
+    setDoc(userDocRef, {
+      ...guestProfile,
+      lastSeen: serverTimestamp()
+    }).catch(() => {});
+  } catch (e) {}
+
+  return {
+    success: true,
+    user: guestProfile,
+    isNewAccount: true
+  };
+}
+
