@@ -9,6 +9,9 @@ import android.webkit.JavascriptInterface;
 import android.webkit.WebView;
 import androidx.core.app.ActivityCompat;
 import androidx.core.content.ContextCompat;
+import android.view.View;
+import android.view.accessibility.AccessibilityManager;
+import android.content.Context;
 import com.getcapacitor.BridgeActivity;
 import java.util.Locale;
 
@@ -16,6 +19,7 @@ public class MainActivity extends BridgeActivity {
     private static final int AUDIO_PERMISSION_REQUEST_CODE = 2001;
     private TextToSpeech textToSpeech;
     private boolean isTtsReady = false;
+    private WebView appWebView = null;
 
     @Override
     public void onCreate(Bundle savedInstanceState) {
@@ -29,12 +33,12 @@ public class MainActivity extends BridgeActivity {
 
         // Configure WebView for WebRTC audio playback & Native TTS JS Interface
         if (getBridge() != null && getBridge().getWebView() != null) {
-            WebView webView = getBridge().getWebView();
-            webView.getSettings().setMediaPlaybackRequiresUserGesture(false);
-            webView.getSettings().setJavaScriptEnabled(true);
-            webView.getSettings().setDomStorageEnabled(true);
-            webView.getSettings().setDatabaseEnabled(true);
-            webView.setWebChromeClient(new android.webkit.WebChromeClient() {
+            appWebView = getBridge().getWebView();
+            appWebView.getSettings().setMediaPlaybackRequiresUserGesture(false);
+            appWebView.getSettings().setJavaScriptEnabled(true);
+            appWebView.getSettings().setDomStorageEnabled(true);
+            appWebView.getSettings().setDatabaseEnabled(true);
+            appWebView.setWebChromeClient(new android.webkit.WebChromeClient() {
                 @Override
                 public void onPermissionRequest(final android.webkit.PermissionRequest request) {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
@@ -47,7 +51,7 @@ public class MainActivity extends BridgeActivity {
                     }
                 }
             });
-            webView.addJavascriptInterface(new NativeTTSInterface(), "AndroidTTS");
+            appWebView.addJavascriptInterface(new NativeTTSInterface(), "AndroidTTS");
         }
     }
 
@@ -71,6 +75,37 @@ public class MainActivity extends BridgeActivity {
     }
 
     public class NativeTTSInterface {
+        @JavascriptInterface
+        public void announce(final String text) {
+            if (text == null || text.trim().isEmpty()) return;
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        View targetView = (appWebView != null) ? appWebView : getWindow().getDecorView();
+                        if (targetView != null) {
+                            targetView.announceForAccessibility(text);
+                        }
+                    } catch (Exception e) {
+                        e.printStackTrace();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public boolean isScreenReaderEnabled() {
+            try {
+                AccessibilityManager am = (AccessibilityManager) getSystemService(Context.ACCESSIBILITY_SERVICE);
+                if (am != null) {
+                    return am.isEnabled() && am.isTouchExplorationEnabled();
+                }
+            } catch (Exception e) {
+                e.printStackTrace();
+            }
+            return false;
+        }
+
         @JavascriptInterface
         public void speak(String text, float rate, float pitch, boolean interrupt) {
             if (textToSpeech != null && isTtsReady && text != null && !text.trim().isEmpty()) {

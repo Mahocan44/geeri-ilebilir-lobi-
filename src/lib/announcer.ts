@@ -5,6 +5,8 @@ declare global {
   interface Window {
     AndroidTTS?: {
       speak: (text: string, rate: number, pitch: number, interrupt: boolean) => void;
+      announce?: (text: string) => void;
+      isScreenReaderEnabled?: () => boolean;
       stop: () => void;
       isAvailable: () => boolean;
     };
@@ -199,6 +201,15 @@ export const announce = (
   // Alternating zero-width space guarantees that repeating identical messages trigger TalkBack & VoiceOver speech
   const zws = '\u200B'.repeat(announcementSeq % 3);
   const payload = `${trimmed}${zws}`;
+
+  // Direct Native Android TalkBack Bridge call if running in Android APK
+  if (typeof window !== 'undefined' && window.AndroidTTS && typeof window.AndroidTTS.announce === 'function') {
+    try {
+      window.AndroidTTS.announce(trimmed);
+    } catch (e) {
+      console.warn('Native announce error:', e);
+    }
+  }
 
   if (assertiveness === 'assertive') {
     assertiveNodeIndex = (assertiveNodeIndex % 2) + 1;

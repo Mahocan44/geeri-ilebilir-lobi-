@@ -3,12 +3,12 @@ import { doc, collection, onSnapshot, setDoc, updateDoc, runTransaction } from '
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Room, TombalaPlayer, TombalaState } from '../types';
 import { User } from 'firebase/auth';
-import { Play, Square, Trophy, User as UserIcon, Pause, X, Sparkles, Clock, HelpCircle, CheckCircle2, Repeat } from 'lucide-react';
+import { Play, Square, Trophy, User as UserIcon, Pause, X, Sparkles, Clock, CheckCircle2, Volume2, RotateCcw, Award, HelpCircle, Repeat } from 'lucide-react';
 import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
 import { triggerHaptic } from '../lib/mobileApkUtils';
-import { MobileGameActionBar } from './MobileGameActionBar';
+import { AcousticGameShell } from './AcousticGameShell';
 
 interface TombalaGameProps {
   room: Room;
@@ -489,109 +489,138 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
   };
 
   return (
-    <div className="flex flex-col h-full bg-neutral-950 text-white rounded-3xl border border-white/10 overflow-hidden font-sans">
-      {/* Top Accessible Bar */}
-      <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
-        <div className="flex items-center gap-2">
-          <span className="font-bold text-emerald-400">Erişilebilir Tombala</span>
-        </div>
-        <div className="flex items-center gap-3">
+    <AcousticGameShell
+      gameTitle="Tombala Masası"
+      gameSubtitle={state.lastDrawn ? `Son Çekilen Sayı: ${state.lastDrawn} • Toplam: ${(state.drawnNumbers || []).length}/90 Taş` : `1-90 arası sayılar • 3 Satır x 5 Sayı = 15 Taş`}
+      statusBadge={state.isPlaying ? 'Oynanıyor' : state.tombalaWinner ? 'Bitti' : 'Beklemede'}
+      statusBadgeVariant={state.isPlaying ? 'active' : state.tombalaWinner ? 'warning' : 'waiting'}
+      onHelp={() => setShowHelpModal(true)}
+      onAnnounceStatus={() => {
+        if (state.lastDrawn) {
+          announceRepeatLastDrawn();
+        } else {
+          announceCardSummary();
+        }
+      }}
+      headerCustomControls={
+        <div className="flex items-center gap-1.5 sm:gap-2">
           <button
-            onClick={() => setAutoMark(!autoMark)}
-            className={`px-2.5 py-1 rounded-lg font-bold flex items-center gap-1.5 transition-colors ${
-              autoMark ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40' : 'bg-neutral-800 text-neutral-400 hover:text-white'
+            id="tombala-automark-toggle"
+            type="button"
+            onClick={() => {
+              const nextVal = !autoMark;
+              setAutoMark(nextVal);
+              triggerHaptic('light');
+              announce(nextVal ? 'Otomatik taş işaretleme açıldı.' : 'Otomatik taş işaretleme kapatıldı.');
+            }}
+            className={`px-2.5 py-1.5 rounded-xl font-bold text-xs flex items-center gap-1.5 transition-all border ${
+              autoMark 
+                ? 'bg-emerald-500/20 text-emerald-400 border-emerald-500/40' 
+                : 'bg-neutral-800 text-neutral-400 hover:text-white border-white/10'
             }`}
             aria-pressed={autoMark}
             aria-label="Otomatik Taş İşaretleme"
           >
-            <Sparkles size={13} />
-            <span>Otomatik İşaretle: {autoMark ? 'AÇIK' : 'KAPALI'}</span>
+            <Sparkles size={13} className={autoMark ? 'animate-spin text-emerald-400' : ''} />
+            <span className="hidden sm:inline">Otomatik:</span>
+            <span>{autoMark ? 'AÇIK' : 'KAPALI'}</span>
           </button>
-          <button
-            onClick={() => setShowHelpModal(true)}
-            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
-            aria-label="Yardım ve Kısayollar"
-          >
-            <HelpCircle size={16} />
-          </button>
+
+          {isHost && (
+            <div className="flex items-center bg-neutral-800 rounded-xl p-0.5 border border-white/10">
+              <Clock size={13} className="ml-2 text-neutral-400" />
+              <select
+                id="tombala-autodraw-select"
+                value={autoDrawInterval || ''}
+                onChange={(e) => {
+                  const val = e.target.value ? Number(e.target.value) : null;
+                  setAutoDrawInterval(val);
+                  announce(val ? `Otomatik çekiliş ${val} saniyede bir olarak ayarlandı.` : 'Otomatik çekiliş kapatıldı.');
+                }}
+                className="bg-transparent text-xs font-bold text-neutral-300 p-1 focus:outline-none"
+                aria-label="Otomatik Çekiliş Hızı"
+              >
+                <option value="">Manuel</option>
+                <option value="3">3 sn</option>
+                <option value="5">5 sn</option>
+                <option value="7">7 sn</option>
+                <option value="10">10 sn</option>
+              </select>
+            </div>
+          )}
+
+          {isHost && state.isPlaying && (
+            <button
+              id="tombala-pause-btn"
+              type="button"
+              onClick={pauseGame}
+              className="p-1.5 sm:px-2.5 sm:py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl font-bold text-xs flex items-center gap-1 border border-white/10"
+              aria-label="Oyunu Duraklat"
+              title="Oyunu Duraklat"
+            >
+              <Pause size={14} />
+              <span className="hidden md:inline">Duraklat</span>
+            </button>
+          )}
+
+          {isHost && !state.isPlaying && !state.tombalaWinner && (state.drawnNumbers || []).length > 0 && (
+            <button
+              id="tombala-resume-btn"
+              type="button"
+              onClick={resumeGame}
+              className="px-2.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-xs flex items-center gap-1"
+              aria-label="Oyuna Devam Et"
+            >
+              <Play size={14} />
+              <span className="hidden md:inline">Devam Et</span>
+            </button>
+          )}
         </div>
-      </div>
-
-      {/* Main Header */}
-      <header className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4 bg-neutral-900/60 backdrop-blur-md">
-        <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-emerald-500/20 text-emerald-400 rounded-2xl border border-emerald-500/30">
-            <Trophy size={24} />
-          </div>
-          <div>
-            <h2 className="font-black text-xl tracking-tight uppercase flex items-center gap-2">
-              Tombala Masası
-              {state.isPlaying && (
-                <span className="text-xs px-2 py-0.5 bg-emerald-500/20 text-emerald-400 rounded-full font-bold animate-pulse">
-                  Oynanıyor
-                </span>
-              )}
-            </h2>
-            <p className="text-xs text-neutral-400 font-medium">
-              1-90 arası sayılar • 3 Satır x 5 Sayı = 15 Taş
-            </p>
-          </div>
-        </div>
-
-        {/* Host Game Controls */}
-        {isHost && (
-          <div className="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Yönetici Kontrolleri">
-            {state.isPlaying ? (
-              <>
-                <button
-                  onClick={drawNumber}
-                  className="px-4 py-2.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-sm flex items-center gap-2 shadow-lg shadow-emerald-900/30 transition-all focus:ring-2 focus:ring-white"
-                  aria-label="Torbadan Yeni Sayı Çek (Z tuşu)"
-                >
-                  <Square size={16} /> Sayı Çek <kbd className="hidden sm:inline opacity-70 font-mono text-xs">(Z)</kbd>
-                </button>
-                <div className="flex items-center bg-neutral-800 rounded-xl p-1 border border-white/10">
-                  <Clock size={14} className="ml-2 text-neutral-400" />
-                  <select
-                    value={autoDrawInterval || ''}
-                    onChange={(e) => {
-                      const val = e.target.value ? Number(e.target.value) : null;
-                      setAutoDrawInterval(val);
-                      announce(val ? `Otomatik çekiliş ${val} saniyede bir olarak ayarlandı.` : 'Otomatik çekiliş kapatıldı.');
-                    }}
-                    className="bg-transparent text-xs font-bold text-neutral-300 p-1.5 focus:outline-none"
-                    aria-label="Otomatik Çekiliş Hızı"
-                  >
-                    <option value="">Manuel Çek</option>
-                    <option value="3">Oto: 3 saniye</option>
-                    <option value="5">Oto: 5 saniye</option>
-                    <option value="7">Oto: 7 saniye</option>
-                    <option value="10">Oto: 10 saniye</option>
-                  </select>
-                </div>
-                <button
-                  onClick={pauseGame}
-                  className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl font-bold text-xs flex items-center gap-1.5 border border-white/10"
-                  aria-label="Oyunu Duraklat"
-                >
-                  <Pause size={14} /> Duraklat
-                </button>
-              </>
-            ) : (
-              !state.tombalaWinner && (state.drawnNumbers || []).length > 0 && (
-                <button
-                  onClick={resumeGame}
-                  className="px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl font-bold text-sm flex items-center gap-2"
-                  aria-label="Oyuna Devam Et"
-                >
-                  <Play size={16} /> Devam Et
-                </button>
-              )
-            )}
-          </div>
-        )}
-      </header>
-
+      }
+      dockNotice={state.lastDrawn ? `Son Sayı: ${state.lastDrawn}` : 'Çekiliş Bekleniyor'}
+      dockStatusText={`${(state.drawnNumbers || []).length}/90 Taş`}
+      primaryAction={
+        isHost && !state.isPlaying && (state.drawnNumbers || []).length === 0
+          ? {
+              label: 'Çekilişi Başlat',
+              icon: <Play size={18} className="fill-current" />,
+              onClick: async () => {
+                await updateDoc(doc(db, 'rooms', room.id), {
+                  'tombalaState.isPlaying': true
+                });
+                drawNumber();
+              },
+              variant: 'success'
+            }
+          : isHost && state.isPlaying
+          ? {
+              label: 'Sayı Çek (Z)',
+              icon: <Square size={18} className="fill-current" />,
+              onClick: drawNumber,
+              variant: 'primary'
+            }
+          : {
+              label: 'Kartımı Seslendir (S)',
+              icon: <Volume2 size={18} />,
+              onClick: announceCardSummary,
+              variant: 'primary'
+            }
+      }
+      secondaryActions={[
+        {
+          id: 'repeat-last',
+          label: 'Son Sayı',
+          icon: <RotateCcw size={16} />,
+          onClick: announceRepeatLastDrawn
+        },
+        {
+          id: 'cinko-status',
+          label: 'Skor',
+          icon: <Award size={16} />,
+          onClick: announceCinkoStatus
+        }
+      ]}
+    >
       {/* Screen reader skip & shortcut buttons */}
       <div className="sr-only">
         <button onClick={announceCardSummary}>Kart durumunu oku (S)</button>
@@ -601,7 +630,7 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
       </div>
 
       {/* Main Game Board Layout */}
-      <div className="flex-1 overflow-y-auto p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6">
         
         {/* Left Column: Player's Interactive Card (7 Cols) */}
         <section className="lg:col-span-7 space-y-6" aria-labelledby="my-card-title">
@@ -931,57 +960,6 @@ export default function TombalaGame({ room, user }: TombalaGameProps) {
           </div>
         </div>
       )}
-
-      {/* Mobile / APK Dedicated Bottom Action Dock */}
-      <MobileGameActionBar
-        gameTitle="Tombala"
-        isMyTurn={isHost && state.isPlaying}
-        turnNotice={state.lastDrawn ? `Son Çıkan Sayı: ${state.lastDrawn}` : 'Sayı Çekilişi Bekleniyor'}
-        customStatus={<span>{(state.drawnNumbers || []).length}/90 Taş</span>}
-        onReadState={() => {
-          if (state.lastDrawn) {
-            announceRepeatLastDrawn();
-          } else {
-            announceCardSummary();
-          }
-        }}
-        primaryAction={
-          isHost && !state.isPlaying && (state.drawnNumbers || []).length === 0
-            ? {
-                label: 'Çekilişi Başlat',
-                onClick: async () => {
-                  await updateDoc(doc(db, 'rooms', room.id), {
-                    'tombalaState.isPlaying': true
-                  });
-                  drawNumber();
-                },
-                variant: 'success'
-              }
-            : isHost && state.isPlaying
-            ? {
-                label: 'Yeni Sayı Çek (Z)',
-                onClick: drawNumber,
-                variant: 'primary'
-              }
-            : {
-                label: 'Kartımı Oku (S)',
-                onClick: announceCardSummary,
-                variant: 'primary'
-              }
-        }
-        secondaryActions={[
-          {
-            id: 'repeat-last',
-            label: 'Son Sayı',
-            onClick: announceRepeatLastDrawn
-          },
-          {
-            id: 'cinko-status',
-            label: 'Skor',
-            onClick: announceCinkoStatus
-          }
-        ]}
-      />
-    </div>
+    </AcousticGameShell>
   );
 }
