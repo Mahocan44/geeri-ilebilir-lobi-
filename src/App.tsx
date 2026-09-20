@@ -33,7 +33,7 @@ import {
 import { UserProfile, Room, Message, Invitation, Friendship, PrivateMessage, GameType } from './types';
 import { LogIn, LogOut, Plus, MessageSquare, Users, Gamepad2, Send, X, Search, UserPlus, Bell, Check, Trash2, User as UserIcon, UserCheck, MessageCircle, Home, ChevronLeft, Settings, Volume2, Lock, Eye, EyeOff, ShieldCheck, AlertCircle, KeyRound, Sparkles, Bot, Zap, Smartphone, CheckCircle2 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { authenticateOrRegisterAccount, createQuickGuestSession } from './lib/accountAuth';
+import { authenticateOrRegisterAccount, createQuickGuestSession, purgeLegacyAuthCacheIfNeeded } from './lib/accountAuth';
 import TombalaGame from './components/TombalaGame';
 import { KatilKimGame } from './components/KatilKimGame';
 import BattleshipGame from './components/BattleshipGame';
@@ -50,6 +50,8 @@ import { ProfileStatsSection } from './components/ProfileStatsSection';
 import VoiceChatBar from './components/VoiceChatBar';
 import { MobileLobbyHub } from './components/MobileLobbyHub';
 import { MobileBottomNav } from './components/MobileBottomNav';
+import { EnterRoomPinModal } from './components/EnterRoomPinModal';
+import { FriendInviteModal } from './components/FriendInviteModal';
 import { wakeLockController, triggerHaptic, isRunningInMobileOrApk } from './lib/mobileApkUtils';
 import { announce as globalAnnounce, getChatTtsEnabled } from './lib/announcer';
 import { soundEffects } from './lib/soundEffects';
@@ -72,6 +74,10 @@ export default function App() {
   const [newRoomName, setNewRoomName] = useState('');
   const [newRoomGameType, setNewRoomGameType] = useState<GameType>('Genel');
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
+  const [isNewRoomPrivate, setIsNewRoomPrivate] = useState(false);
+  const [newRoomPin, setNewRoomPin] = useState('1234');
+  const [isNewRoomListed, setIsNewRoomListed] = useState(true);
+  const [pinModalRoom, setPinModalRoom] = useState<Room | null>(null);
   const [isInviteModalOpen, setIsInviteModalOpen] = useState(false);
   const [isRoomSettingsOpen, setIsRoomSettingsOpen] = useState(false);
   const [isInvitationsOpen, setIsInvitationsOpen] = useState(false);
@@ -133,6 +139,9 @@ export default function App() {
   const privateChatContainerRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
+    // Purge legacy local storage accounts if database was cleaned
+    purgeLegacyAuthCacheIfNeeded();
+
     // Check if user returned from Google Redirect login
     getRedirectResult(auth).then((result) => {
       if (result?.user) {
@@ -762,7 +771,7 @@ export default function App() {
       }
     } catch (err: any) {
       console.error('Quick play error:', err);
-      const errTxt = 'Misafir girişi başlatılırken bir sorun oluştu. Lütfen kullanıcı adınızı yazıp giriş yapın.';
+      const errTxt = err?.message || 'Misafir girişi başlatılırken bir sorun oluştu. Lütfen kullanıcı adınızı yazıp giriş yapın.';
       setAuthErrorMessage(errTxt);
       announce(errTxt);
       soundEffects.playBuzzer();
@@ -830,7 +839,7 @@ export default function App() {
     } catch (e) {}
 
     try {
-      const authResult = await authenticateOrRegisterAccount(chosenName, chosenPassword);
+      const authResult = await authenticateOrRegisterAccount(chosenName, chosenPassword, authMode);
 
       if (!authResult.success || !authResult.user) {
         const errorText = authResult.error || 'Giriş yapılamadı. Lütfen şifrenizi kontrol edip tekrar deneyin.';
@@ -920,7 +929,7 @@ export default function App() {
     try {
       const now = Date.now();
       const roomData = {
-        name: newRoomName,
+        name: newRoomName.trim(),
         gameType: newRoomGameType,
         createdBy: user.uid,
         creatorName: user.displayName || 'Oyuncu',
@@ -928,11 +937,20 @@ export default function App() {
         createdAtEpoch: now,
         lastActiveAt: now,
         status: 'waiting',
-        players: [user.uid]
+        players: [user.uid],
+        isPrivate: isNewRoomPrivate,
+        isPasswordProtected: isNewRoomPrivate,
+        accessType: isNewRoomPrivate ? 'password' : 'public',
+        roomPin: isNewRoomPrivate ? (newRoomPin.trim() || '1234') : null,
+        password: isNewRoomPrivate ? (newRoomPin.trim() || '1234') : null,
+        isListed: isNewRoomListed
       };
       const docRef = await addDoc(collection(db, 'rooms'), roomData);
       setNewRoomName('');
       setNewRoomGameType('Genel');
+      setIsNewRoomPrivate(false);
+      setNewRoomPin('1234');
+      setIsNewRoomListed(true);
       setIsCreatingRoom(false);
       setActiveRoom({ id: docRef.id, ...roomData } as Room);
       announce(`${newRoomName} odası oluşturuldu ve giriş yapıldı.`);
@@ -940,6 +958,18 @@ export default function App() {
       handleFirestoreError(error, OperationType.CREATE, 'rooms');
       announce('Oda oluşturulamadı. Lütfen yetkilerinizi kontrol edin.');
     }
+  };
+
+  const handleAttemptJoinRoom = (targetRoom: Room, bypassPin = false) => {
+    const isCreator = targetRoom.createdBy === user?.uid;
+    const isAlreadyPlayer = (targetRoom.players || []).includes(user?.uid || '');
+    const isProtected = !!targetRoom.isPrivate || !!targetRoom.isPasswordProtected;
+
+    if (isProtected && !isCreator && !isAlreadyPlayer && !bypassPin) {
+      setPinModalRoom(targetRoom);
+      return;
+    }
+    joinRoom(targetRoom);
   };
 
   const joinRoom = async (room: Room) => {
@@ -1040,7 +1070,7 @@ export default function App() {
         const roomSnap = await getDoc(roomRef);
         if (roomSnap.exists()) {
           const roomData = { id: roomSnap.id, ...roomSnap.data() } as Room;
-          setActiveRoom(roomData);
+          handleAttemptJoinRoom(roomData, true);
           setCurrentView('lobby');
           announce(`${invite.roomName} odasına katıldınız.`);
         }
@@ -1276,7 +1306,16 @@ export default function App() {
     (m.fromId === activeFriend?.uid && m.toId === user?.uid)
   );
 
+  const confirmedFriendUids = (friendships || [])
+    .filter(f => f.status === 'accepted')
+    .map(f => (f.user1Id === user?.uid ? f.user2Id : f.user1Id));
+
   const filteredRooms = rooms.filter(room => {
+    if (room.isListed === false) {
+      const isMine = room.createdBy === user?.uid;
+      const amIn = (room.players || []).includes(user?.uid || '');
+      if (!isMine && !amIn) return false;
+    }
     const rName = (room?.name || '').toLowerCase();
     const rType = (room?.gameType || '').toLowerCase();
     const term = (searchTerm || '').toLowerCase();
@@ -1642,7 +1681,7 @@ export default function App() {
                     if (gameType) setNewRoomGameType(gameType);
                     setIsCreatingRoom(true);
                   }}
-                  onJoinRoom={joinRoom}
+                  onJoinRoom={handleAttemptJoinRoom}
                   onOpenSettings={() => setIsAccessibilityModalOpen(true)}
                   onSelectView={setCurrentView}
                   currentView={currentView}
@@ -1809,45 +1848,56 @@ export default function App() {
                       {searchTerm ? 'Aramanızla eşleşen oda bulunamadı.' : 'Henüz oda yok. İlk odayı sen oluştur!'}
                     </p>
                   ) : (
-                    filteredRooms.map(room => (
-                      <button
-                        key={room.id}
-                        onClick={() => joinRoom(room)}
-                        className={`w-full text-left p-4 rounded-2xl border transition-all focus:ring-2 focus:ring-emerald-500 outline-none group ${
-                          activeRoom?.id === room.id 
-                          ? 'bg-emerald-500/10 border-emerald-500' 
-                          : 'bg-neutral-900 border-white/5 hover:border-white/20'
-                        }`}
-                        aria-label={`${room.name} odası, durum: ${
-                          room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'
-                        }, kurucu ${room.creatorName || 'Bilinmiyor'}, ${(room.players || []).length} oyuncu var. Katılmak için tıkla.`}
-                      >
-                        <div className="flex justify-between items-start mb-2">
-                          <h3 className="font-bold text-lg group-hover:text-emerald-400 transition-colors">{room.name}</h3>
-                          <div className="flex flex-col items-end gap-1">
-                            <span className="text-[10px] px-1.5 py-0.5 bg-white/5 rounded text-neutral-500 uppercase tracking-widest font-black">{room.gameType}</span>
-                            <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
-                              room.status === 'waiting' ? 'bg-amber-500/10 text-amber-500' : 
-                              room.status === 'playing' ? 'bg-emerald-500/10 text-emerald-500' : 
-                              'bg-rose-500/10 text-rose-500'
-                            }`}>
-                              <span className={`w-1.5 h-1.5 rounded-full ${
-                                room.status === 'waiting' ? 'bg-amber-500 animate-pulse' : 
-                                room.status === 'playing' ? 'bg-emerald-500' : 
-                                'bg-rose-500'
-                              }`} />
-                              {room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'}
+                    filteredRooms.map(room => {
+                      const isRoomPrivate = !!room.isPrivate || !!room.isPasswordProtected;
+
+                      return (
+                        <button
+                          key={room.id}
+                          onClick={() => handleAttemptJoinRoom(room)}
+                          className={`w-full text-left p-4 rounded-2xl border transition-all focus:ring-2 focus:ring-emerald-500 outline-none group ${
+                            activeRoom?.id === room.id 
+                            ? 'bg-emerald-500/10 border-emerald-500' 
+                            : 'bg-neutral-900 border-white/5 hover:border-white/20'
+                          }`}
+                          aria-label={`${room.name} odası, ${isRoomPrivate ? 'Özel şifreli masa, ' : ''}durum: ${
+                            room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'
+                          }, kurucu ${room.creatorName || 'Bilinmiyor'}, ${(room.players || []).length} oyuncu var. Katılmak için tıkla.`}
+                        >
+                          <div className="flex justify-between items-start mb-2">
+                            <div className="flex items-center gap-2">
+                              <h3 className="font-bold text-lg group-hover:text-emerald-400 transition-colors">{room.name}</h3>
+                              {isRoomPrivate && (
+                                <span className="px-2 py-0.5 rounded-md bg-amber-500/10 text-amber-400 border border-amber-500/20 text-[10px] font-extrabold flex items-center gap-1">
+                                  <Lock size={10} /> Özel Masa
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex flex-col items-end gap-1">
+                              <span className="text-[10px] px-1.5 py-0.5 bg-white/5 rounded text-neutral-500 uppercase tracking-widest font-black">{room.gameType}</span>
+                              <div className={`flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider ${
+                                room.status === 'waiting' ? 'bg-amber-500/10 text-amber-500' : 
+                                room.status === 'playing' ? 'bg-emerald-500/10 text-emerald-500' : 
+                                'bg-rose-500/10 text-rose-500'
+                              }`}>
+                                <span className={`w-1.5 h-1.5 rounded-full ${
+                                  room.status === 'waiting' ? 'bg-amber-500 animate-pulse' : 
+                                  room.status === 'playing' ? 'bg-emerald-500' : 
+                                  'bg-rose-500'
+                                }`} />
+                                {room.status === 'waiting' ? 'Bekliyor' : room.status === 'playing' ? 'Oynanıyor' : 'Bitti'}
+                              </div>
                             </div>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-4 text-sm text-neutral-400">
-                          <div className="flex items-center gap-1.5">
-                            <Users size={14} />
-                            <span>{(room.players || []).length} / {room.maxPlayers || 10}</span>
+                          <div className="flex items-center gap-4 text-sm text-neutral-400">
+                            <div className="flex items-center gap-1.5">
+                              <Users size={14} />
+                              <span>{(room.players || []).length} / {room.maxPlayers || 10}</span>
+                            </div>
                           </div>
-                        </div>
-                      </button>
-                    ))
+                        </button>
+                      );
+                    })
                   )}
                 </div>
               </section>
@@ -2548,6 +2598,83 @@ export default function App() {
                     <option value="Karanlik Masa">🕵️ Karanlık Masa: Cinayet Büro (Co-op Polisiye)</option>
                   </select>
                 </div>
+
+                {/* Masa Gizlilik Seçimi */}
+                <div className="space-y-2 pt-1 border-t border-white/5">
+                  <span className="block text-sm font-medium text-neutral-400">Masa Gizliliği</span>
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUiClick();
+                        setIsNewRoomPrivate(false);
+                      }}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                        !isNewRoomPrivate
+                          ? 'bg-emerald-500 text-black border-emerald-400 shadow-md font-black'
+                          : 'bg-neutral-950 text-neutral-400 border-white/10 hover:bg-neutral-800'
+                      }`}
+                    >
+                      🌐 Herkese Açık
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        soundEffects.playUiClick();
+                        setIsNewRoomPrivate(true);
+                      }}
+                      className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all flex items-center justify-center gap-1.5 ${
+                        isNewRoomPrivate
+                          ? 'bg-amber-500 text-black border-amber-400 shadow-md font-black'
+                          : 'bg-neutral-950 text-neutral-400 border-white/10 hover:bg-neutral-800'
+                      }`}
+                    >
+                      🔒 Özel Masa (PIN)
+                    </button>
+                  </div>
+
+                  {isNewRoomPrivate && (
+                    <div className="p-3 bg-neutral-950/80 rounded-2xl border border-amber-500/20 space-y-3 mt-2">
+                      <div>
+                        <label htmlFor="new-room-pin" className="block text-xs font-bold text-amber-300 mb-1">
+                          4 Haneli Masa PIN Şifresi
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            id="new-room-pin"
+                            type="text"
+                            inputMode="numeric"
+                            maxLength={8}
+                            value={newRoomPin}
+                            onChange={(e) => setNewRoomPin(e.target.value)}
+                            placeholder="1234"
+                            className="flex-1 bg-neutral-900 border border-white/10 focus:border-amber-400 rounded-xl px-3 py-2 text-sm font-mono text-center text-white outline-none"
+                            required={isNewRoomPrivate}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setNewRoomPin(Math.floor(1000 + Math.random() * 9000).toString())}
+                            className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-bold border border-white/10"
+                            title="Rastgele PIN üret"
+                          >
+                            Rastgele
+                          </button>
+                        </div>
+                      </div>
+
+                      <label className="flex items-center gap-2 cursor-pointer text-xs text-neutral-300">
+                        <input
+                          type="checkbox"
+                          checked={isNewRoomListed}
+                          onChange={(e) => setIsNewRoomListed(e.target.checked)}
+                          className="rounded border-white/20 text-amber-500 focus:ring-amber-400"
+                        />
+                        <span>Lobide kilitli olarak görünsün (Gizliyse sadece davetliler görebilir)</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
+
                 <div className="flex gap-3 pt-2">
                   <button
                     type="button"
@@ -2572,56 +2699,30 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Invite Modal */}
-      <AnimatePresence>
-        {isInviteModalOpen && (
-          <div 
-            className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" 
-            role="dialog" 
-            aria-modal="true" 
-            aria-labelledby="invite-heading"
-            onClick={() => setIsInviteModalOpen(false)}
-          >
-            <motion.div 
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              onClick={(e) => e.stopPropagation()}
-              className="bg-neutral-900 border border-white/10 p-6 rounded-3xl max-w-md w-full shadow-2xl flex flex-col max-h-[80vh]"
-            >
-              <div className="flex justify-between items-center mb-6">
-                <h2 id="invite-heading" className="text-2xl font-bold">Arkadaşlarını Davet Et</h2>
-                <button onClick={() => setIsInviteModalOpen(false)} className="p-2 hover:bg-white/10 rounded-full">
-                  <X size={20} />
-                </button>
-              </div>
-              <div className="flex-1 overflow-y-auto space-y-3 pr-2 custom-scrollbar">
-                {allUsers.filter(u => u.uid !== user.uid).length === 0 ? (
-                  <p className="text-neutral-500 italic text-center py-8">Kullanıcı bulunamadı.</p>
-                ) : (
-                  allUsers.filter(u => u.uid !== user.uid).map(u => (
-                    <div key={u.uid} className="flex items-center justify-between p-3 bg-neutral-800 rounded-2xl border border-white/5">
-                      <div className="flex items-center gap-3">
-                        <div className="w-10 h-10 bg-emerald-500/20 rounded-full flex items-center justify-center text-emerald-500 font-bold">
-                          {(u.displayName || 'O')[0].toUpperCase()}
-                        </div>
-                        <span className="font-medium">{u.displayName || 'Oyuncu'}</span>
-                      </div>
-                      <button
-                        onClick={() => sendInvitation(u)}
-                        className="p-2 bg-emerald-600 hover:bg-emerald-500 rounded-xl transition-colors focus:ring-2 focus:ring-emerald-500 outline-none"
-                        aria-label={`${u.displayName} kullanıcısını davet et`}
-                      >
-                        <UserPlus size={18} />
-                      </button>
-                    </div>
-                  ))
-                )}
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* Upgraded Friend Invite Modal */}
+      {isInviteModalOpen && activeRoom && user && (
+        <FriendInviteModal
+          isOpen={isInviteModalOpen}
+          onClose={() => setIsInviteModalOpen(false)}
+          room={activeRoom}
+          currentUser={user}
+          allUsers={allUsers}
+          friendsList={confirmedFriendUids}
+        />
+      )}
+
+      {/* Enter Room PIN Modal */}
+      {pinModalRoom && (
+        <EnterRoomPinModal
+          isOpen={!!pinModalRoom}
+          onClose={() => setPinModalRoom(null)}
+          room={pinModalRoom}
+          onSuccess={(targetRoom) => {
+            setPinModalRoom(null);
+            joinRoom(targetRoom);
+          }}
+        />
+      )}
 
       {/* Invitations Modal */}
       <AnimatePresence>
@@ -2716,14 +2817,16 @@ export default function App() {
             user={user}
             allUsers={allUsers}
             onLeaveRoom={() => setActiveRoom(null)}
+            onOpenInvite={() => setIsInviteModalOpen(true)}
           />
         )}
       </AnimatePresence>
 
-      {/* Accessibility & Screen Reader Settings Modal */}
+      {/* Accessibility, Privacy & Screen Reader Settings Modal */}
       <AccessibilitySettingsModal
         isOpen={isAccessibilityModalOpen}
         onClose={() => setIsAccessibilityModalOpen(false)}
+        user={user}
       />
     </div>
   );

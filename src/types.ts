@@ -36,6 +36,13 @@ export interface UserStats {
   lastUpdated?: any;
 }
 
+export interface UserPrivacySettings {
+  onlineStatus: 'everyone' | 'friends_only' | 'offline'; // Çevrimiçi durum görünürlüğü
+  allowInvitesFrom: 'everyone' | 'friends_only' | 'nobody'; // Masaya davet gönderebilenler
+  allowDirectMessages: 'everyone' | 'friends_only' | 'nobody'; // Özel mesaj gönderebilenler
+  showStatsInProfile: boolean; // Profilde oyun istatistikleri görünsün mü
+}
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -43,6 +50,7 @@ export interface UserProfile {
   email: string;
   lastSeen?: any;
   stats?: UserStats;
+  privacy?: UserPrivacySettings;
 }
 
 export interface TombalaPlayer {
@@ -429,6 +437,14 @@ export interface Room {
   players: string[];
   botIds?: string[];
   botNames?: Record<string, string>;
+  isPrivate?: boolean;
+  isPasswordProtected?: boolean;
+  password?: string;
+  accessType?: 'public' | 'password' | 'invite_only';
+  roomPin?: string;
+  isListed?: boolean;
+  allowedUids?: string[];
+  maxPlayers?: number;
   tombalaState?: TombalaState;
   katilKimState?: KatilKimState;
   battleshipState?: BattleshipState;
@@ -456,6 +472,9 @@ export interface Invitation {
   toId: string;
   roomId: string;
   roomName: string;
+  gameType?: GameType;
+  roomPin?: string;
+  isPrivate?: boolean;
   status: 'pending' | 'accepted' | 'declined';
   timestamp: any;
 }

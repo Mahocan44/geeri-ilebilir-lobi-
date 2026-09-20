@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'motion/react';
-import { X, LogOut, Trash2, Play, RotateCcw, UserCheck, ShieldAlert, Settings, UserPlus, UserMinus, Square, Users, Crown, Bot } from 'lucide-react';
+import { X, LogOut, Trash2, Play, RotateCcw, UserCheck, ShieldAlert, Settings, UserPlus, UserMinus, Square, Users, Crown, Bot, Lock, Unlock, Key, Share2, Check } from 'lucide-react';
 import { doc, deleteDoc, updateDoc, setDoc, arrayRemove, collection, getDocs, arrayUnion } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { Room, UserProfile, SesliPistHazard } from '../types';
@@ -8,6 +8,7 @@ import { User } from 'firebase/auth';
 import { BOT_PERSONALITIES } from '../lib/botPersonalities';
 import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
+import { triggerHaptic } from '../lib/mobileApkUtils';
 
 interface RoomSettingsModalProps {
   isOpen: boolean;
@@ -16,6 +17,7 @@ interface RoomSettingsModalProps {
   user: User;
   allUsers: UserProfile[];
   onLeaveRoom: () => void;
+  onOpenInvite?: () => void;
 }
 
 const TURKISH_NAMES = [
@@ -26,11 +28,20 @@ const TURKISH_NAMES = [
   'Mert', 'Aslı', 'Kerem', 'Damla', 'Yavuz', 'Gizem'
 ];
 
-export default function RoomSettingsModal({ isOpen, onClose, room, user, allUsers, onLeaveRoom }: RoomSettingsModalProps) {
+export default function RoomSettingsModal({ isOpen, onClose, room, user, allUsers, onLeaveRoom, onOpenInvite }: RoomSettingsModalProps) {
   const [isTransferring, setIsTransferring] = useState(false);
+  const [isPrivate, setIsPrivate] = useState<boolean>(!!room.isPrivate || !!room.isPasswordProtected);
+  const [roomPin, setRoomPin] = useState<string>(room.roomPin || room.password || '1234');
+  const [isSavingPrivacy, setIsSavingPrivacy] = useState(false);
+  const [copiedInvite, setCopiedInvite] = useState(false);
   const headingRef = useRef<HTMLHeadingElement>(null);
   const modalRef = useRef<HTMLDivElement>(null);
   const isHost = room.createdBy === user.uid;
+
+  useEffect(() => {
+    setIsPrivate(!!room.isPrivate || !!room.isPasswordProtected);
+    setRoomPin(room.roomPin || room.password || '1234');
+  }, [room.isPrivate, room.isPasswordProtected, room.roomPin, room.password]);
 
   useEffect(() => {
     if (isOpen) {
@@ -552,6 +563,45 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
 
   const isGameStarted = isTombalaStarted || isKatilKimStarted || isBattleshipStarted || isSesliPistStarted || isTriviaStarted || isTwentyOneStarted || isKingdomBattleStarted || isFarmStarted || isGenericPlaying;
 
+  const handleSavePrivacy = async () => {
+    try {
+      setIsSavingPrivacy(true);
+      triggerHaptic('medium');
+      const roomRef = doc(db, 'rooms', room.id);
+      await updateDoc(roomRef, {
+        isPrivate: isPrivate,
+        isPasswordProtected: isPrivate,
+        accessType: isPrivate ? 'password' : 'public',
+        roomPin: isPrivate ? roomPin.trim() : null,
+        password: isPrivate ? roomPin.trim() : null,
+      });
+      soundEffects.playUiClick();
+      announce(isPrivate ? `Masa özel yapıldı. PIN: ${roomPin}` : 'Masa herkese açık yapıldı.', 'polite');
+    } catch (err) {
+      console.error('Save privacy error:', err);
+    } finally {
+      setIsSavingPrivacy(false);
+    }
+  };
+
+  const handleCopyInviteText = async () => {
+    triggerHaptic('light');
+    soundEffects.playUiClick();
+    const pinText = (isPrivate || room.isPrivate) && (roomPin || room.roomPin) ? ` (Masa PIN: ${roomPin || room.roomPin})` : '';
+    const textToCopy = `Bulu oyun masasına davetlisin! Oyun: ${room.gameType}, Masa: "${room.name}"${pinText}. Bulu uygulamasını açarak hemen katılabilirsin!`;
+
+    try {
+      if (navigator.clipboard) {
+        await navigator.clipboard.writeText(textToCopy);
+      }
+      setCopiedInvite(true);
+      announce('Masa davet bilgileri panoya kopyalandı.', 'polite');
+      setTimeout(() => setCopiedInvite(false), 2500);
+    } catch (e) {
+      announce(`Masa bilgisi: ${textToCopy}`, 'assertive');
+    }
+  };
+
   return (
     <div className="fixed inset-0 z-[60] flex items-center justify-center p-4" role="dialog" aria-modal="true" aria-labelledby="settings-modal-title">
       <motion.div
@@ -686,6 +736,129 @@ export default function RoomSettingsModal({ isOpen, onClose, room, user, allUser
                 ))}
               </div>
             </section>
+
+            {/* Masa Paylaşım ve Davet Bölümü */}
+            <section className="space-y-3 bg-neutral-950/60 p-4 rounded-2xl border border-white/5" aria-labelledby="room-share-section-title">
+              <div className="flex items-center justify-between">
+                <h3 id="room-share-section-title" className="text-sm font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-2">
+                  <Share2 size={16} className="text-emerald-400" />
+                  Masa Davet & Paylaşım
+                </h3>
+                {isPrivate ? (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/20 font-bold flex items-center gap-1">
+                    <Lock size={12} /> Özel Masa PIN: {roomPin || '1234'}
+                  </span>
+                ) : (
+                  <span className="text-[11px] px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/20 font-bold">
+                    🌐 Herkese Açık
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                {onOpenInvite && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenInvite();
+                    }}
+                    className="p-3 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-colors shadow-md"
+                    aria-label="Arkadaş listesinden davet et"
+                  >
+                    <UserPlus size={16} />
+                    <span>Arkadaş Davet Et</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleCopyInviteText}
+                  className={`p-3 rounded-xl text-xs font-bold flex items-center justify-center gap-2 transition-all ${
+                    copiedInvite
+                      ? 'bg-emerald-500 text-black'
+                      : 'bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-white/10'
+                  }`}
+                  aria-label="Masa davet linki ve şifresini panoya kopyala"
+                >
+                  {copiedInvite ? <Check size={16} /> : <Share2 size={16} />}
+                  <span>{copiedInvite ? 'Bilgiler Kopyalandı!' : 'Masa Bilgisini Kopyala'}</span>
+                </button>
+              </div>
+            </section>
+
+            {/* Masa Sahibi: Gizlilik & Şifre Değiştirme */}
+            {isHost && (
+              <section className="space-y-3 bg-neutral-950/60 p-4 rounded-2xl border border-white/5" aria-labelledby="room-privacy-section-title">
+                <h3 id="room-privacy-section-title" className="text-sm font-bold text-neutral-300 uppercase tracking-wider flex items-center gap-2">
+                  <Lock size={16} className="text-amber-400" />
+                  Masa Gizlilik & Erişim Denetimi
+                </h3>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivate(false)}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all ${
+                      !isPrivate
+                        ? 'bg-emerald-500 text-black border-emerald-400 shadow-md font-black'
+                        : 'bg-neutral-900 text-neutral-400 border-white/5 hover:bg-neutral-800'
+                    }`}
+                  >
+                    🌐 Herkese Açık
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivate(true)}
+                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all ${
+                      isPrivate
+                        ? 'bg-amber-500 text-black border-amber-400 shadow-md font-black'
+                        : 'bg-neutral-900 text-neutral-400 border-white/5 hover:bg-neutral-800'
+                    }`}
+                  >
+                    🔒 Özel Masa (PIN)
+                  </button>
+                </div>
+
+                {isPrivate && (
+                  <div className="space-y-2 pt-1">
+                    <label htmlFor="modal-room-pin" className="block text-xs font-bold text-neutral-300">
+                      4 Haneli Masa PIN Şifresi
+                    </label>
+                    <div className="flex gap-2">
+                      <input
+                        id="modal-room-pin"
+                        type="text"
+                        inputMode="numeric"
+                        maxLength={8}
+                        value={roomPin}
+                        onChange={(e) => setRoomPin(e.target.value)}
+                        placeholder="Örn: 1234"
+                        className="flex-1 bg-neutral-900 border border-white/10 focus:border-amber-400 rounded-xl px-3 py-2 text-sm font-mono text-center text-white outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setRoomPin(Math.floor(1000 + Math.random() * 9000).toString())}
+                        className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 text-neutral-300 rounded-xl text-xs font-bold border border-white/10"
+                        title="Rastgele 4 haneli PIN üret"
+                      >
+                        Rastgele
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSavePrivacy}
+                  disabled={isSavingPrivacy}
+                  className="w-full py-2.5 px-4 bg-neutral-800 hover:bg-neutral-700 text-amber-300 border border-amber-500/30 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-2"
+                >
+                  <Key size={14} />
+                  <span>{isSavingPrivacy ? 'Kaydediliyor...' : 'Gizlilik Ayarını Uygula'}</span>
+                </button>
+              </section>
+            )}
 
             {isHost ? (
               <section className="space-y-6" aria-label="Yönetici Kontrolleri">

@@ -10,7 +10,8 @@
         "photoURL": { "type": "string" },
         "email": { "type": "string", "format": "email" },
         "lastSeen": { "type": "string", "format": "date-time" },
-        "stats": { "type": "object" }
+        "stats": { "type": "object" },
+        "privacy": { "type": "object" }
       },
       "required": ["uid", "displayName", "email"]
     },
@@ -28,7 +29,11 @@
         "status": { "type": "string", "enum": ["waiting", "playing", "finished"] },
         "players": { "type": "array", "items": { "type": "string" } },
         "botIds": { "type": "array", "items": { "type": "string" } },
-        "botNames": { "type": "object" }
+        "botNames": { "type": "object" },
+        "isPrivate": { "type": "boolean" },
+        "accessType": { "type": "string", "enum": ["public", "password", "invite_only"] },
+        "roomPin": { "type": "string" },
+        "isListed": { "type": "boolean" }
       },
       "required": ["name", "gameType", "createdBy", "status"]
     },
@@ -54,6 +59,9 @@
         "toId": { "type": "string" },
         "roomId": { "type": "string" },
         "roomName": { "type": "string" },
+        "gameType": { "type": "string" },
+        "roomPin": { "type": "string" },
+        "isPrivate": { "type": "boolean" },
         "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
         "timestamp": { "type": "string", "format": "date-time" }
       },
@@ -96,9 +104,27 @@
         "isReady": { "type": "boolean" }
       },
       "required": ["id", "displayName", "ships", "shots", "isReady"]
+    },
+    "Account": {
+      "title": "User Account Credential",
+      "description": "Secure account registration record with password hash for unique username reservation",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "username": { "type": "string" },
+        "normalizedUsername": { "type": "string" },
+        "passwordHash": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastLoginAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "username", "normalizedUsername", "passwordHash"]
     }
   },
   "firestore": {
+    "/accounts/{accountId}": {
+      "schema": "Account",
+      "description": "User account and username registry to enforce unique username registrations"
+    },
     "/users/{userId}": {
       "schema": "UserProfile",
       "description": "User profiles"

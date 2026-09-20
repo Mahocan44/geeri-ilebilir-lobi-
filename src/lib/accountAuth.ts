@@ -1,5 +1,14 @@
-import { db, doc, getDoc, getDocFromCache, setDoc, updateDoc, serverTimestamp } from '../firebase';
-import { UserProfile, UserStats } from '../types';
+import { 
+  doc, 
+  getDoc, 
+  setDoc, 
+  updateDoc, 
+  serverTimestamp, 
+  getDocFromCache 
+} from 'firebase/firestore';
+import { db } from '../firebase';
+import { UserProfile } from '../types';
+import { DEFAULT_USER_STATS } from './userStats';
 
 export interface AccountDoc {
   uid: string;
@@ -10,81 +19,89 @@ export interface AccountDoc {
   lastLoginAt: any;
 }
 
+export interface AuthResult {
+  success: boolean;
+  user?: UserProfile;
+  error?: string;
+  isNewAccount?: boolean;
+}
+
 /**
- * Normalizes username to a safe, deterministic key
- * Preserves Turkish characters while removing irregular symbols
+ * Normalizes username for consistent, case-insensitive, and collision-free matching
+ * Converts Turkish specific letters: İ->i, I->ı, Ş->ş, etc.
  */
 export function normalizeUsername(name: string): string {
   if (!name) return '';
   return name
     .trim()
-    .toLowerCase()
-    .replace(/[\s\.\,\-\_\/\\]+/g, '_')
+    .toLocaleLowerCase('tr-TR')
+    .replace(/\s+/g, '_')
     .replace(/[^a-z0-9_çğıöşü]/g, '');
 }
 
 /**
- * Securely hashes the password with salt using Web Crypto API SHA-256
+ * Fast client-side WebCrypto SHA-256 hash
  */
-export async function hashPassword(password: string, salt: string = 'bulu_accessible_v2_salt'): Promise<string> {
-  const normalizedPw = password.trim();
-  const data = new TextEncoder().encode(`${normalizedPw}:${salt}:${normalizedPw.length}`);
+export async function hashPassword(password: string, salt: string = 'bulu_salt_2025'): Promise<string> {
+  const enc = new TextEncoder();
+  const data = enc.encode(`${password}:${salt}`);
   
   if (typeof window !== 'undefined' && window.crypto && window.crypto.subtle) {
     try {
-      const buffer = await window.crypto.subtle.digest('SHA-256', data);
-      const hashArray = Array.from(new Uint8Array(buffer));
-      return hashArray.map(b => b.toString(16).padStart(2, '0')).join('');
+      const hashBuf = await window.crypto.subtle.digest('SHA-256', data);
+      const hashArr = Array.from(new Uint8Array(hashBuf));
+      return hashArr.map(b => b.toString(16).padStart(2, '0')).join('');
     } catch (e) {
-      console.warn('SubtleCrypto error, falling back to deterministic digest:', e);
+      console.warn('SubtleCrypto error, falling back to simple hash:', e);
     }
   }
 
-  // Fallback hash implementation for environments without SubtleCrypto
-  let hash1 = 0x811c9dc5;
-  let hash2 = 0x5bf03635;
-  const str = `${normalizedPw}:${salt}`;
+  // Fallback deterministic hash if subtle crypto fails
+  let hash = 0;
+  const str = `${password}:${salt}`;
   for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    hash1 = Math.imul(hash1 ^ code, 0x01000193);
-    hash2 = Math.imul(hash2 ^ (code + i), 0x5bd1e995);
+    const char = str.charCodeAt(i);
+    hash = ((hash << 5) - hash) + char;
+    hash |= 0;
   }
-  return `h_${Math.abs(hash1).toString(16)}_${Math.abs(hash2).toString(16)}`;
+  return `h_${Math.abs(hash).toString(16)}`;
 }
 
 /**
- * Initial empty stats for a new user
+ * Ensures legacy/stale local accounts prior to database reset are cleared once
  */
-const initialUserStats: UserStats = {
-  totalPlayed: 0,
-  totalWon: 0,
-  byGameType: {
-    'Tombala': { played: 0, won: 0 },
-    'Katil Kim': { played: 0, won: 0 },
-    'Amiral Batti': { played: 0, won: 0 },
-    'Sesli Pist': { played: 0, won: 0 },
-    'Bilgi Yarisi': { played: 0, won: 0 },
-    '21 (Blackjack)': { played: 0, won: 0 },
-    'Krallik Savaslari': { played: 0, won: 0 },
-    'Bereketli Ciftlik': { played: 0, won: 0 }
-  },
-  recentHistory: []
-};
-
-export interface AuthResult {
-  success: boolean;
-  user?: UserProfile;
-  isNewAccount?: boolean;
-  error?: string;
+export function purgeLegacyAuthCacheIfNeeded() {
+  try {
+    const CLEANUP_KEY = 'bulu_auth_cleanup_v3';
+    if (localStorage.getItem(CLEANUP_KEY) !== 'true') {
+      console.log('Clearing legacy local auth cache for fresh database synchronization...');
+      localStorage.removeItem('bulu_guest_user');
+      // Remove any legacy bulu_account_* keys
+      const keysToRemove: string[] = [];
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (key && (key.startsWith('bulu_account_') || key === 'bulu_last_username')) {
+          keysToRemove.push(key);
+        }
+      }
+      keysToRemove.forEach(k => localStorage.removeItem(k));
+      localStorage.setItem(CLEANUP_KEY, 'true');
+    }
+  } catch (e) {
+    console.warn('Local storage purge warning:', e);
+  }
 }
 
 /**
- * Authenticates an existing account with username + password,
- * or registers a brand new account if username does not exist yet.
+ * Authenticates an existing account OR registers a brand new account.
+ * Synchronizes profiles and strictly enforces username uniqueness:
+ * - In 'register' mode: if username already exists in Firestore accounts or users, rejects duplicate registration.
+ * - In 'login' mode: if username does not exist, rejects login and prompts user to register first.
  */
 export async function authenticateOrRegisterAccount(
   rawUsername: string,
-  rawPassword: string
+  rawPassword: string,
+  mode: 'login' | 'register' = 'login'
 ): Promise<AuthResult> {
   const username = rawUsername.trim();
   const password = rawPassword.trim();
@@ -107,7 +124,7 @@ export async function authenticateOrRegisterAccount(
 
   const normalized = normalizeUsername(username);
   if (!normalized) {
-    return { success: false, error: 'Geçerli bir kullanıcı adı giriniz.' };
+    return { success: false, error: 'Geçerli bir kullanıcı adı giriniz (sadece harf, rakam ve alt çizgi).' };
   }
 
   const deterministicUid = `u_${normalized}`;
@@ -117,7 +134,7 @@ export async function authenticateOrRegisterAccount(
   try {
     const inputPasswordHash = await hashPassword(password);
     
-    // Safely attempt to fetch account document, falling back to cache or local account storage if offline
+    // Safely attempt to fetch account document, falling back to cache if offline
     let accountSnap: any = null;
     let isOffline = false;
 
@@ -125,7 +142,7 @@ export async function authenticateOrRegisterAccount(
       accountSnap = await getDoc(accountDocRef);
     } catch (fetchErr: any) {
       const errMsg = fetchErr?.message || '';
-      if (errMsg.includes('offline') || errMsg.includes('Failed to get document')) {
+      if (errMsg.includes('offline') || errMsg.includes('Failed to get document') || errMsg.includes('unavailable')) {
         isOffline = true;
         try {
           accountSnap = await getDocFromCache(accountDocRef);
@@ -137,145 +154,35 @@ export async function authenticateOrRegisterAccount(
       }
     }
 
-    // If still offline and no snapshot from Firestore cache, check local storage for existing session/account credentials
-    if (isOffline && (!accountSnap || !accountSnap.exists())) {
-      const localStoredUser = localStorage.getItem('bulu_guest_user');
-      const localAccountData = localStorage.getItem(`bulu_account_${normalized}`);
-      
-      if (localAccountData) {
-        try {
-          const parsedAccount = JSON.parse(localAccountData);
-          if (parsedAccount.passwordHash === inputPasswordHash) {
-            const userProfile: UserProfile = {
-              uid: deterministicUid,
-              displayName: username,
-              photoURL: '',
-              email: '',
-              stats: initialUserStats
-            };
-            return {
-              success: true,
-              user: userProfile,
-              isNewAccount: false
-            };
-          } else {
-            return {
-              success: false,
-              error: 'Çevrimdışı mod: Bu kullanıcı adı kayıtlı ancak şifre eşleşmedi.'
-            };
-          }
-        } catch (e) {}
-      }
+    const accountExistsInCloud = !!(accountSnap && accountSnap.exists());
+    const localAccountData = localStorage.getItem(`bulu_account_${normalized}`);
+    const accountExists = accountExistsInCloud || !!localAccountData;
 
-      // If local session already matches deterministic UID, allow instant offline re-entry
-      if (localStoredUser) {
-        try {
-          const parsed = JSON.parse(localStoredUser);
-          if (parsed?.uid === deterministicUid) {
-            return {
-              success: true,
-              user: {
-                uid: deterministicUid,
-                displayName: username,
-                photoURL: parsed.photoURL || '',
-                email: parsed.email || '',
-                stats: initialUserStats
-              },
-              isNewAccount: false
-            };
-          }
-        } catch (e) {}
-      }
-
-      // If user is offline on first attempt, save locally and allow entry so user is not blocked
-      const offlineUserProfile: UserProfile = {
-        uid: deterministicUid,
-        displayName: username,
-        photoURL: '',
-        email: '',
-        stats: initialUserStats
-      };
-      localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
-        uid: deterministicUid,
-        username,
-        normalizedUsername: normalized,
-        passwordHash: inputPasswordHash
-      }));
-      return {
-        success: true,
-        user: offlineUserProfile,
-        isNewAccount: true
-      };
-    }
-
-    if (accountSnap && accountSnap.exists()) {
-      // Existing Account -> Verify Password
-      const accountData = accountSnap.data() as AccountDoc;
-      if (accountData.passwordHash !== inputPasswordHash) {
+    // =========================================================================
+    // 1. REGISTER MODE: Enforce Strict Username Uniqueness
+    // =========================================================================
+    if (mode === 'register') {
+      if (accountExists) {
         return {
           success: false,
-          error: 'Bu kullanıcı adı kayıtlı ancak girdiğiniz şifre hatalı! Lütfen şifrenizi kontrol edip tekrar deneyin.'
+          error: `"${username}" kullanıcı adı zaten kayıtlı! Bu kullanıcı adını başka bir oyuncu kullanıyor. Lütfen farklı bir kullanıcı adı seçin veya hesabınız varsa "Giriş Yap" sekmesini kullanın.`
         };
       }
 
-      // Save locally to support future offline mode
+      // Also double-check if a user profile exists with this UID
+      let existingUserSnap: any = null;
       try {
-        localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
-          uid: deterministicUid,
-          username,
-          normalizedUsername: normalized,
-          passwordHash: inputPasswordHash
-        }));
+        existingUserSnap = await getDoc(userDocRef);
       } catch (e) {}
 
-      // Password matches! Retrieve or update user profile
-      let userSnap: any = null;
-      try {
-        userSnap = await getDoc(userDocRef);
-      } catch (uErr) {
-        try {
-          userSnap = await getDocFromCache(userDocRef);
-        } catch (cErr) {}
-      }
-
-      let userProfile: UserProfile;
-
-      if (userSnap && userSnap.exists()) {
-        userProfile = userSnap.data() as UserProfile;
-        // Update last seen and display name if changed casing (non-blocking)
-        updateDoc(userDocRef, {
-          displayName: username,
-          lastSeen: serverTimestamp()
-        }).catch(() => {});
-        userProfile.displayName = username;
-      } else {
-        // Create user document if missing
-        userProfile = {
-          uid: deterministicUid,
-          displayName: username,
-          photoURL: '',
-          email: '',
-          stats: initialUserStats
+      if (existingUserSnap && existingUserSnap.exists()) {
+        return {
+          success: false,
+          error: `"${username}" kullanıcı adı zaten kullanımda! Lütfen farklı bir kullanıcı adı seçin.`
         };
-        setDoc(userDocRef, {
-          ...userProfile,
-          lastSeen: serverTimestamp()
-        }).catch(() => {});
       }
 
-      // Update account last login non-blocking
-      updateDoc(accountDocRef, {
-        lastLoginAt: serverTimestamp(),
-        username: username
-      }).catch(() => {});
-
-      return {
-        success: true,
-        user: userProfile,
-        isNewAccount: false
-      };
-    } else {
-      // New Account -> Register
+      // Create new account document
       const newAccount: AccountDoc = {
         uid: deterministicUid,
         username: username,
@@ -285,7 +192,7 @@ export async function authenticateOrRegisterAccount(
         lastLoginAt: serverTimestamp()
       };
 
-      // Save locally as well
+      // Save locally to support offline fast-resume
       try {
         localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
           uid: deterministicUid,
@@ -295,6 +202,7 @@ export async function authenticateOrRegisterAccount(
         }));
       } catch (e) {}
 
+      // Write to Firestore accounts & users
       await setDoc(accountDocRef, newAccount);
 
       const newUserProfile: UserProfile = {
@@ -302,7 +210,7 @@ export async function authenticateOrRegisterAccount(
         displayName: username,
         photoURL: '',
         email: '',
-        stats: initialUserStats
+        stats: DEFAULT_USER_STATS
       };
 
       await setDoc(userDocRef, {
@@ -316,44 +224,161 @@ export async function authenticateOrRegisterAccount(
         isNewAccount: true
       };
     }
-  } catch (error: any) {
-    console.error('Account auth error:', error);
-    const msg = error?.message || '';
 
-    // If still caught an unexpected offline error, fallback to offline local profile so the user can play
-    if (msg.includes('offline') || msg.includes('Failed to get document') || msg.includes('unavailable')) {
-      const offlineUser: UserProfile = {
+    // =========================================================================
+    // 2. LOGIN MODE: Synchronize Credentials and Profile
+    // =========================================================================
+    if (!accountExists) {
+      return {
+        success: false,
+        error: `"${username}" kullanıcı adına ait kayıtlı bir hesap bulunamadı! Lütfen adınızı doğru yazdığınızdan emin olun veya "Yeni Kayıt Ol" sekmesinden yeni bir profil oluşturun.`
+      };
+    }
+
+    // Retrieve password hash from cloud account or local offline account
+    let storedPasswordHash = '';
+    if (accountExistsInCloud) {
+      const accountData = accountSnap.data() as AccountDoc;
+      storedPasswordHash = accountData.passwordHash;
+    } else if (localAccountData) {
+      try {
+        const parsedLocal = JSON.parse(localAccountData);
+        storedPasswordHash = parsedLocal.passwordHash;
+      } catch (e) {}
+    }
+
+    if (storedPasswordHash && storedPasswordHash !== inputPasswordHash) {
+      return {
+        success: false,
+        error: 'Girdiğiniz şifre hatalı! Lütfen şifrenizi kontrol edip tekrar deneyin.'
+      };
+    }
+
+    // Save locally for future offline mode
+    try {
+      localStorage.setItem(`bulu_account_${normalized}`, JSON.stringify({
+        uid: deterministicUid,
+        username,
+        normalizedUsername: normalized,
+        passwordHash: inputPasswordHash
+      }));
+    } catch (e) {}
+
+    // Retrieve or synchronize user profile
+    let userSnap: any = null;
+    try {
+      userSnap = await getDoc(userDocRef);
+    } catch (uErr) {
+      try {
+        userSnap = await getDocFromCache(userDocRef);
+      } catch (cErr) {}
+    }
+
+    let userProfile: UserProfile;
+
+    if (userSnap && userSnap.exists()) {
+      userProfile = userSnap.data() as UserProfile;
+      // Synchronize display name casing and last seen timestamp
+      updateDoc(userDocRef, {
+        displayName: username,
+        lastSeen: serverTimestamp()
+      }).catch(() => {});
+      userProfile.displayName = username;
+    } else {
+      // Re-create user document if it was accidentally missing
+      userProfile = {
         uid: deterministicUid,
         displayName: username,
         photoURL: '',
         email: '',
-        stats: initialUserStats
+        stats: DEFAULT_USER_STATS
       };
-      return {
-        success: true,
-        user: offlineUser,
-        isNewAccount: false
-      };
+      setDoc(userDocRef, {
+        ...userProfile,
+        lastSeen: serverTimestamp()
+      }).catch(() => {});
+    }
+
+    // Update account last login
+    if (accountExistsInCloud) {
+      updateDoc(accountDocRef, {
+        lastLoginAt: serverTimestamp(),
+        username: username
+      }).catch(() => {});
+    }
+
+    return {
+      success: true,
+      user: userProfile,
+      isNewAccount: false
+    };
+
+  } catch (error: any) {
+    console.error('Account auth error:', error);
+    const msg = error?.message || '';
+
+    // If caught an offline network error during login and we have matching local storage, allow entry
+    if (msg.includes('offline') || msg.includes('Failed to get document') || msg.includes('unavailable')) {
+      const localAccountData = localStorage.getItem(`bulu_account_${normalized}`);
+      if (localAccountData) {
+        try {
+          const parsed = JSON.parse(localAccountData);
+          const inputPasswordHash = await hashPassword(password);
+          if (parsed.passwordHash === inputPasswordHash) {
+            const offlineUser: UserProfile = {
+              uid: deterministicUid,
+              displayName: username,
+              photoURL: '',
+              email: '',
+              stats: DEFAULT_USER_STATS
+            };
+            return {
+              success: true,
+              user: offlineUser,
+              isNewAccount: false
+            };
+          } else {
+            return {
+              success: false,
+              error: 'Çevrimdışı mod: Bu kullanıcı adı kayıtlı ancak şifre eşleşmedi.'
+            };
+          }
+        } catch (e) {}
+      }
     }
 
     return {
       success: false,
-      error: 'Giriş yapılırken bir bağlantı hatası oluştu: ' + (error?.message || 'Lütfen tekrar deneyin.')
+      error: 'İşlem gerçekleştirilirken bir hata oluştu: ' + (error?.message || 'Lütfen bağlantınızı kontrol edip tekrar deneyin.')
     };
   }
 }
 
 /**
- * Creates an instant guest session with a generated or custom name
- * Standard pattern in mobile games (Play as Guest) with zero friction
+ * Creates an instant guest session with a generated or custom name.
+ * Also verifies that the custom guest name does not impersonate an already registered account!
  */
 export async function createQuickGuestSession(customGuestName?: string): Promise<AuthResult> {
   const randomSuffix = Math.floor(1000 + Math.random() * 9000);
-  const name = (customGuestName && customGuestName.trim().length >= 2) 
-    ? customGuestName.trim() 
-    : `Misafir_${randomSuffix}`;
-
+  const trimmed = customGuestName ? customGuestName.trim() : '';
+  const isCustom = trimmed.length >= 2;
+  const name = isCustom ? trimmed : `Misafir_${randomSuffix}`;
   const normalized = normalizeUsername(name);
+
+  // If custom name provided, check if it collides with a registered account
+  if (isCustom && normalized) {
+    try {
+      const accountDocRef = doc(db, 'accounts', `acc_${normalized}`);
+      const accSnap = await getDoc(accountDocRef);
+      if (accSnap && accSnap.exists()) {
+        return {
+          success: false,
+          error: `"${name}" kullanıcı adı kayıtlı bir oyuncuya aittir. Lütfen şifrenizle giriş yapın veya farklı bir misafir adı belirleyin.`
+        };
+      }
+    } catch (e) {}
+  }
+
   const guestUid = `g_${normalized}_${Date.now()}`;
 
   const guestProfile: UserProfile = {
@@ -361,7 +386,7 @@ export async function createQuickGuestSession(customGuestName?: string): Promise
     displayName: name,
     photoURL: '',
     email: '',
-    stats: initialUserStats
+    stats: DEFAULT_USER_STATS
   };
 
   try {
@@ -378,4 +403,3 @@ export async function createQuickGuestSession(customGuestName?: string): Promise
     isNewAccount: true
   };
 }
-

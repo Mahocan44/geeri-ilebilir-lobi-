@@ -1,9 +1,30 @@
 import React, { useState, useEffect, useCallback, useRef } from 'react';
-import { Trophy, Target, Ship, Anchor, Bomb, X, RotateCcw, Play, CheckCircle2, HelpCircle, Sparkles } from 'lucide-react';
+import { 
+  Trophy, 
+  Target, 
+  Ship, 
+  Anchor, 
+  Bomb, 
+  X, 
+  RotateCcw, 
+  Play, 
+  CheckCircle2, 
+  HelpCircle, 
+  Sparkles, 
+  Compass, 
+  Crosshair, 
+  Shield, 
+  Flame, 
+  Waves, 
+  ChevronRight,
+  Radio,
+  ScrollText,
+  Volume2
+} from 'lucide-react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { doc, updateDoc, collection, onSnapshot, getDocs, setDoc, arrayUnion } from 'firebase/firestore';
 import { Room, BattleshipState, BattleshipPlayerData, BattleshipShip } from '../types';
-import { motion } from 'motion/react';
+import { motion, AnimatePresence } from 'motion/react';
 import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
 import { recordUserGameResult } from '../lib/userStats';
@@ -16,12 +37,15 @@ interface BattleshipGameProps {
 }
 
 const GRID_SIZE = 10;
+const ROW_LETTERS = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H', 'I', 'J'];
+const COL_NUMBERS = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+
 const SHIPS_CONFIG = [
-  { name: 'Uçak Gemisi', size: 5 },
-  { name: 'Kruvazör', size: 4 },
-  { name: 'Denizaltı', size: 3 },
-  { name: 'Muhrip', size: 3 },
-  { name: 'Hücumbot', size: 2 },
+  { id: 'carrier', name: 'Uçak Gemisi', size: 5, icon: '🚢', desc: '5 birimlik ana sancak gemisi' },
+  { id: 'battleship', name: 'Kruvazör', size: 4, icon: '🛳️', desc: '4 birimlik ağır zırhlı kruvazör' },
+  { id: 'submarine', name: 'Denizaltı', size: 3, icon: '🤿', desc: '3 birimlik taktik denizaltı' },
+  { id: 'destroyer', name: 'Muhrip', size: 3, icon: '⚔️', desc: '3 birimlik çevik muhrip' },
+  { id: 'patrol', name: 'Hücumbot', size: 2, icon: '🚤', desc: '2 birimlik hızlı hücumbot' },
 ];
 
 export default function BattleshipGame({ room, user }: BattleshipGameProps) {
@@ -33,9 +57,19 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     isReady: boolean;
     ships?: BattleshipShip[];
   } | null>(null);
+
+  // Mobile navigation tabs: 'target' (Ateş et) | 'defense' (Kendi filom) | 'logs' (Seyir defteri)
+  const [mobileActiveTab, setMobileActiveTab] = useState<'target' | 'defense' | 'logs'>('target');
+  
+  // Accessible coordinate selector (Quick Aim Console)
+  const [selectedRow, setSelectedRow] = useState<number>(0);
+  const [selectedCol, setSelectedCol] = useState<number>(0);
+  
   const [focusedCell, setFocusedCell] = useState<{ r: number; c: number }>({ r: 0, c: 0 });
   const [placementOrientation, setPlacementOrientation] = useState<'h' | 'v'>('h');
+  const [hoverPlacementPos, setHoverPlacementPos] = useState<{ r: number; c: number } | null>(null);
   const [showHelpModal, setShowHelpModal] = useState(false);
+  const [showLogsDrawer, setShowLogsDrawer] = useState(false);
 
   const state = {
     phase: room.battleshipState?.phase || 'placement',
@@ -43,9 +77,19 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     winner: room.battleshipState?.winner || null,
     logs: Array.isArray(room.battleshipState?.logs) ? room.battleshipState.logs : []
   };
+
   const isHost = room.createdBy === user.uid;
   const opponentId = (room.players || []).find(id => id !== user.uid);
   const currentShipIndex = myPlayerData?.ships?.length || 0;
+  const isMyTurn = state.phase === 'battle' && state.turn === user.uid;
+
+  // Sound and haptic wrapper
+  const playSoundAndHaptic = (sound: () => void, hapticType: 'light' | 'medium' | 'heavy' | 'success' | 'warning' | 'error' | 'turn') => {
+    try {
+      sound();
+    } catch (e) {}
+    triggerHaptic(hapticType);
+  };
 
   const updateRoomState = async (updates: any) => {
     try {
@@ -63,6 +107,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     }
   };
 
+  // Subscribe to my player data
   useEffect(() => {
     const myDataRef = doc(db, 'rooms', room.id, 'battleshipPlayers', user.uid);
     const unsubscribe = onSnapshot(myDataRef, (docSnap) => {
@@ -90,6 +135,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     return () => unsubscribe();
   }, [room.id, room.createdBy, room.creatorName, user.uid, user.displayName]);
 
+  // Subscribe to opponent player data
   useEffect(() => {
     if (!opponentId) return;
     const oppDataRef = doc(db, 'rooms', room.id, 'battleshipPlayers', opponentId);
@@ -113,7 +159,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       handleFirestoreError(error, OperationType.GET, `rooms/${room.id}/battleshipPlayers/${opponentId}`);
     });
     return () => unsubscribe();
-  }, [room.id, opponentId]);
+  }, [room.id, opponentId, room.botNames, room.createdBy, room.creatorName]);
 
   // Bot logic: Host handles bot actions
   useEffect(() => {
@@ -194,7 +240,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
             await updateDoc(roomRef, {
               'battleshipState.lastShot': { by: botId, to: user.uid, pos: randomPos, timestamp: Date.now() }
             });
-          }, 2500);
+          }, 2200);
         }
       }
     };
@@ -237,18 +283,18 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     });
 
     const result = hit ? 'hit' : 'miss';
-    const coord = `${String.fromCharCode(65 + parseInt(pos.split('-')[0]))}-${parseInt(pos.split('-')[1]) + 1}`;
+    const coord = `${ROW_LETTERS[parseInt(pos.split('-')[0])]}-${parseInt(pos.split('-')[1]) + 1}`;
     const shooterName = by === user.uid ? (myPlayerData?.displayName || 'Oyuncu') : (opponentData?.displayName || 'Oyuncu');
     let logMsg = '';
 
     if (result === 'hit') {
-      logMsg = `${shooterName}, ${botData.displayName} oyuncusunun gemisini VURDU! ${coord} koordinatında isabet.`;
+      logMsg = `💥 ${shooterName}, ${botData.displayName} oyuncusunun gemisini VURDU! (${coord})`;
       if (newlySunkShip) {
-        logMsg += ` ${botData.displayName} oyuncusunun ${newlySunkShip.name} gemisi BATTI!`;
+        logMsg += ` 🏴‍☠️ ${botData.displayName} oyuncusunun ${newlySunkShip.name} gemisi BATTI!`;
       }
-      logMsg += ` ${shooterName} tekrar ateş ediyor.`;
+      logMsg += ` ${shooterName} bir kez daha ateş hakkı kazandı.`;
     } else {
-      logMsg = `${shooterName} ${coord} koordinatına ateş etti ve KARAVANA! Sıra ${botData.displayName} oyuncusunda.`;
+      logMsg = `🌊 ${shooterName} ${coord} koordinatına ateş etti: KARAVANA! Sıra ${botData.displayName} oyuncusuna geçti.`;
     }
 
     const allSunk = updatedShips.every(s => s.isSunk);
@@ -270,6 +316,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     });
   };
 
+  // Keyboard Navigation Support
   const handleKeyDown = (e: React.KeyboardEvent, r: number, c: number, isOpponent: boolean) => {
     let nr = r;
     let nc = c;
@@ -282,22 +329,13 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       case 'R':
         if (state.phase === 'placement') {
           e.preventDefault();
-          setPlacementOrientation(prev => {
-            const next = prev === 'h' ? 'v' : 'h';
-            announce(`Gemi yönü ${next === 'h' ? 'Yatay' : 'Dikey'} olarak ayarlandı.`);
-            return next;
-          });
+          togglePlacementOrientation();
         }
         return;
       case 's':
       case 'S':
         e.preventDefault();
         announceBoardSummary();
-        return;
-      case 'h':
-      case 'H':
-        e.preventDefault();
-        announce('Yardım: Gemilerinizi yerleştirin ve rakibin karelerini hedef alarak tüm filosunu batırın.');
         return;
       case 'Enter':
       case ' ':
@@ -312,8 +350,17 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     }
     e.preventDefault();
     setFocusedCell({ r: nr, c: nc });
+    setSelectedRow(nr);
+    setSelectedCol(nc);
     const cellId = isOpponent ? `opp-cell-${nr}-${nc}` : `cell-${nr}-${nc}`;
     document.getElementById(cellId)?.focus({ preventScroll: true });
+  };
+
+  const togglePlacementOrientation = () => {
+    const next = placementOrientation === 'h' ? 'v' : 'h';
+    setPlacementOrientation(next);
+    triggerHaptic('light');
+    announce(`Gemi yönü ${next === 'h' ? 'Yatay' : 'Dikey'} olarak ayarlandı.`);
   };
 
   const announceBoardSummary = () => {
@@ -321,22 +368,22 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       const placedCount = myPlayerData?.ships?.length || 0;
       const totalCount = SHIPS_CONFIG.length;
       if (placedCount < totalCount) {
-        announce(`${totalCount} gemiden ${placedCount} tanesi yerleştirildi. Sıradaki gemi: ${SHIPS_CONFIG[placedCount].name}, boyutu ${SHIPS_CONFIG[placedCount].size}.`, 'assertive');
+        announce(`${totalCount} gemiden ${placedCount} tanesi yerleştirildi. Sıradaki: ${SHIPS_CONFIG[placedCount].name}, boyutu ${SHIPS_CONFIG[placedCount].size}.`, 'assertive');
       } else {
-        announce('Tüm gemiler yerleştirildi. Rakibin hazır olması bekleniyor.', 'assertive');
+        announce('Tüm gemileriniz hazır! Rakibin gemilerini dizmesi bekleniyor.', 'assertive');
       }
     } else if (state.phase === 'battle') {
-      const myShipsAlive = myPlayerData?.ships?.filter(s => !s.isSunk).length || 0;
-      const oppShipsSunk = opponentData?.ships?.filter(s => s.isSunk).length || 0;
+      const myAlive = myPlayerData?.ships?.filter(s => !s.isSunk).length || 0;
+      const oppSunk = opponentData?.ships?.filter(s => s.isSunk).length || 0;
       const myShots = Object.keys(myPlayerData?.shots || {}).length;
       const myHits = Object.values(myPlayerData?.shots || {}).filter(s => s === 'hit').length;
 
-      announce(`Donanma Durumu: Senin ${myShipsAlive} gemin hayatta. Rakibin ${oppShipsSunk} gemisini batırdın. Toplam ${myShots} atış yaptın, ${myHits} isabet. Sıra ${state.turn === user.uid ? 'sende!' : 'rakipte.'}`, 'assertive');
+      announce(`Muharebe Durumu: Senin ${myAlive} gemin sağlam. Rakibin ${oppSunk} gemisi batırıldı. Toplam ${myShots} atış, ${myHits} isabet. Sıra ${isMyTurn ? 'sende!' : 'rakipte.'}`, 'assertive');
     }
   };
 
   const autoPlaceShips = async () => {
-    soundEffects.playMarkNumber();
+    playSoundAndHaptic(() => soundEffects.playMarkNumber(), 'medium');
     const newShips: BattleshipShip[] = [];
     const occupied = new Set<string>();
 
@@ -378,7 +425,8 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       ships: newShips,
       isReady: true
     });
-    announce('Gemileriniz otomatik yerleştirildi. Savaşa hazırsınız!', 'assertive');
+    triggerHaptic('success');
+    announce('Tüm filonuz otomatik olarak taktiksel yerleştirildi. Savaşa hazırsınız!', 'assertive');
   };
 
   const placeShip = async (r: number, c: number) => {
@@ -390,18 +438,20 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
       const nr = placementOrientation === 'v' ? r + i : r;
       const nc = placementOrientation === 'h' ? c + i : c;
       if (nr >= GRID_SIZE || nc >= GRID_SIZE) {
-        announce('Gemi tahta dışına taşıyor! Başka bir yer seçin.');
+        triggerHaptic('warning');
+        announce('Gemi haritanın dışına taşıyor! Farklı bir başlangıç noktası seçin.');
         return;
       }
       const pos = `${nr}-${nc}`;
       if ((myPlayerData?.ships || []).some(s => (s.positions || []).includes(pos))) {
-        announce('Bu karede zaten başka bir gemi var!');
+        triggerHaptic('warning');
+        announce('Bu koordinatta zaten başka bir gemi konuşlu!');
         return;
       }
       positions.push(pos);
     }
 
-    soundEffects.playMarkNumber();
+    playSoundAndHaptic(() => soundEffects.playMarkNumber(), 'light');
     const newShip: BattleshipShip = {
       id: config.name,
       name: config.name,
@@ -412,28 +462,34 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     };
 
     const updatedShips = [...(myPlayerData?.ships || []), newShip];
+    const allReady = updatedShips.length === SHIPS_CONFIG.length;
+
     await updateDoc(doc(db, 'rooms', room.id, 'battleshipPlayers', user.uid), {
       ships: updatedShips,
-      isReady: updatedShips.length === SHIPS_CONFIG.length
+      isReady: allReady
     });
 
-    announce(`${config.name} yerleştirildi.`);
-    if (updatedShips.length === SHIPS_CONFIG.length) {
-      announce('Tüm gemileriniz yerleştirildi. Rakibin hazır olması bekleniyor.');
+    if (allReady) {
+      triggerHaptic('success');
+      announce('Mükemmel! Bütün donanmanız yerleştirildi. Rakibin hazır olması bekleniyor.', 'assertive');
+    } else {
+      const nextShip = SHIPS_CONFIG[updatedShips.length];
+      announce(`${config.name} yerleştirildi. Sıradaki: ${nextShip.name} (${nextShip.size} kare).`);
     }
   };
 
   const resetPlacement = async () => {
+    playSoundAndHaptic(() => soundEffects.playCrash(), 'medium');
     await updatePlayerState(user.uid, {
       ships: [],
       isReady: false
     });
-    announce('Gemi yerleşimi sıfırlandı.');
+    announce('Gemi yerleşimi sıfırlandı. Filoyu baştan dizebilirsiniz.');
   };
 
   const lastAnnouncedLogIndexRef = useRef<number>(-1);
 
-  // Audio effects on new logs
+  // Audio & Haptic feedback on combat log updates
   useEffect(() => {
     if (state.logs && state.logs.length > 0) {
       if (lastAnnouncedLogIndexRef.current === -1) {
@@ -445,13 +501,12 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
         const newLogs = state.logs.slice(lastAnnouncedLogIndexRef.current + 1);
 
         newLogs.forEach(log => {
-          if (log.includes('VURDU') || log.includes('VURULDU')) {
-            soundEffects.playHit();
-          } else if (log.includes('KARAVANA') || log.includes('karavana')) {
-            soundEffects.playMiss();
-          }
-          if (log.includes('BATTI') || log.includes('batırdı')) {
-            soundEffects.playShipSunk();
+          if (log.includes('BATTI') || log.includes('batırdı') || log.includes('🏴‍☠️')) {
+            playSoundAndHaptic(() => soundEffects.playShipSunk(), 'heavy');
+          } else if (log.includes('VURDU') || log.includes('VURULDU') || log.includes('💥')) {
+            playSoundAndHaptic(() => soundEffects.playHit(), 'success');
+          } else if (log.includes('KARAVANA') || log.includes('🌊')) {
+            playSoundAndHaptic(() => soundEffects.playMiss(), 'light');
           }
           announce(log, 'assertive');
         });
@@ -461,45 +516,63 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     }
   }, [state.logs]);
 
-  // Announce turn changes
+  // Turn Change Announcements
   const prevTurnRef = useRef<string>('');
   useEffect(() => {
     if (state.phase === 'battle' && state.turn && state.turn !== prevTurnRef.current) {
       if (state.turn === user.uid) {
-        soundEffects.playTurnChime();
-        announce('Sıra sizde! Ateş etmek için rakip alandan bir kare seçin.', 'assertive');
+        playSoundAndHaptic(() => soundEffects.playTurnChime(), 'medium');
+        announce('Sıra sizde! Düşman sahasından bir koordinat seçip ateş açın.', 'assertive');
+        // Auto-switch mobile view to target board
+        setMobileActiveTab('target');
       }
       prevTurnRef.current = state.turn;
     }
   }, [state.turn, state.phase, user.uid]);
 
-  // Announce winner
+  // Winner Announcements
   useEffect(() => {
     if (state.phase === 'finished' && state.winner) {
-      soundEffects.playTombala();
-      const winnerName = state.winner === user.uid ? 'Tebrikler, siz kazandınız!' : `${opponentData?.displayName || 'Rakip'} kazandı!`;
-      announce(`Oyun bitti! ${winnerName}`, 'assertive');
+      const isWon = state.winner === user.uid;
+      if (isWon) {
+        playSoundAndHaptic(() => soundEffects.playTombala(), 'heavy');
+        announce('Zafer! Düşmanın tüm filosunu batırdınız! Tebrikler!', 'assertive');
+      } else {
+        playSoundAndHaptic(() => soundEffects.playBuzzer(), 'heavy');
+        announce('Muharebe kaybedildi. Filonuz batırıldı.', 'assertive');
+      }
     }
-  }, [state.phase, state.winner, user.uid, opponentData?.displayName]);
+  }, [state.phase, state.winner, user.uid]);
 
   const fireShot = async (r: number, c: number) => {
-    if (state.phase !== 'battle' || state.turn !== user.uid || !opponentId) return;
-    const pos = `${r}-${c}`;
-    const coord = `${String.fromCharCode(65 + r)}-${c + 1}`;
+    if (state.phase !== 'battle') {
+      announce('Oyun henüz savaş aşamasında değil.');
+      return;
+    }
+    if (state.turn !== user.uid) {
+      triggerHaptic('warning');
+      announce('Lütfen bekleyin, şu an sıra rakibinizde.');
+      return;
+    }
+    if (!opponentId) return;
 
-    const existingShot = myPlayerData?.shots[pos];
+    const pos = `${r}-${c}`;
+    const coord = `${ROW_LETTERS[r]}-${c + 1}`;
+
+    const existingShot = myPlayerData?.shots?.[pos];
     if (existingShot) {
-      announce(`${coord} koordinatına zaten ateş ettiniz!`);
+      triggerHaptic('warning');
+      announce(`${coord} koordinatına daha önce ateş ettiniz. Lütfen farklı bir hedef seçin.`);
       return;
     }
 
-    soundEffects.playCannon();
+    playSoundAndHaptic(() => soundEffects.playCannon(), 'heavy');
     await updateDoc(doc(db, 'rooms', room.id), {
       'battleshipState.lastShot': { by: user.uid, to: opponentId, pos, timestamp: Date.now() }
     });
   };
 
-  // Listen for shots fired at me
+  // Listen for shots fired AT me
   useEffect(() => {
     if (state.phase !== 'battle' || !myPlayerData || !opponentId) return;
     const lastShot = (room.battleshipState as any)?.lastShot;
@@ -526,19 +599,19 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     });
 
     const result = hit ? 'hit' : 'miss';
-    const coord = `${String.fromCharCode(65 + parseInt(pos.split('-')[0]))}-${parseInt(pos.split('-')[1]) + 1}`;
+    const coord = `${ROW_LETTERS[parseInt(pos.split('-')[0])]}-${parseInt(pos.split('-')[1]) + 1}`;
 
     const oppName = opponentData?.displayName || 'Rakip';
     const myName = myPlayerData?.displayName || 'Oyuncu';
     let logMsg = '';
     if (result === 'hit') {
-      logMsg = `${oppName}, ${myName} oyuncusunun gemisini VURDU! ${coord} koordinatında isabet.`;
+      logMsg = `💥 ${oppName}, ${myName} donanmasından bir gemiyi VURDU! (${coord})`;
       if (newlySunkShip) {
-        logMsg += ` ${myName} oyuncusunun ${newlySunkShip.name} gemisi BATTI!`;
+        logMsg += ` 🏴‍☠️ ${myName} filosunun ${newlySunkShip.name} gemisi BATTI!`;
       }
       logMsg += ` ${oppName} tekrar ateş ediyor.`;
     } else {
-      logMsg = `${oppName} ${coord} koordinatına ateş etti ve KARAVANA! Sıra ${myName} oyuncusunda.`;
+      logMsg = `🌊 ${oppName} ${coord} koordinatına ateş etti: KARAVANA! Sıra ${myName} oyuncusunda.`;
     }
 
     const allSunk = updatedShips.every(s => s.isSunk);
@@ -560,6 +633,7 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     });
   };
 
+  // Record user game result when finished
   useEffect(() => {
     if (state.phase === 'finished' && state.winner) {
       const isWon = state.winner === user.uid;
@@ -567,39 +641,42 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     }
   }, [state.phase, state.winner, user.uid, room.id, room.name]);
 
+  // Phase change to battle when both ready
   useEffect(() => {
     if (state.phase === 'placement' && myPlayerData?.isReady && opponentData?.isReady) {
       updateDoc(doc(db, 'rooms', room.id), {
         'battleshipState.phase': 'battle',
         'battleshipState.turn': room.createdBy,
-        'battleshipState.logs': ['Her iki oyuncu da hazır. Savaş başladı!']
+        'battleshipState.logs': ['⚓ Donanmalar mevzilendi. Amiral Battı Muharebesi Başladı!']
       });
+      announce('Her iki donanma da hazır! Muharebe başladı!', 'assertive');
     }
   }, [state.phase, myPlayerData?.isReady, opponentData?.isReady, room.id, room.createdBy]);
 
+  // Accessible Cell ARIA Labels
   const getCellAriaLabel = (r: number, c: number, isOpponent: boolean) => {
-    const coord = `${String.fromCharCode(65 + r)}-${c + 1}`;
+    const coord = `${ROW_LETTERS[r]}-${c + 1}`;
     const oppName = opponentData?.displayName || 'Rakip';
     if (isOpponent) {
-      const shot = myPlayerData?.shots[`${r}-${c}`];
-      let label = `${oppName} alanı, ${coord}`;
+      const shot = myPlayerData?.shots?.[`${r}-${c}`];
+      let label = `Hedef Alanı, Koordinat ${coord}`;
       if (shot === 'hit') {
         const sunkShip = (opponentData?.ships || []).find(s => s.isSunk && (s.positions || []).includes(`${r}-${c}`));
-        label += `, Vuruldu${sunkShip ? ` (${sunkShip.name} battı)` : ''}`;
+        label += `, İSABET Vuruldu${sunkShip ? ` (${sunkShip.name} battı)` : ''}`;
       } else if (shot === 'miss') {
-        label += ', Karavana';
+        label += ', KARAVANA (Boş su)';
       } else {
-        label += ', Ateş etmek için tıklayın';
+        label += `, Henüz ateş edilmedi. ${isMyTurn ? 'Ateş etmek için tıklayın' : 'Sıranızı bekleyin'}`;
       }
       return label;
     } else {
       const pos = `${r}-${c}`;
       const ship = (myPlayerData?.ships || []).find(s => (s.positions || []).includes(pos));
-      const shot = opponentData?.shots[pos];
-      let label = `Senin alanın, ${coord}`;
+      const shot = opponentData?.shots?.[pos];
+      let label = `Savunma Alanın, Koordinat ${coord}`;
       if (ship) {
         label += `, Senin ${ship.name} gemin`;
-        if (shot === 'hit') label += ', Vuruldu!';
+        if (shot === 'hit') label += ', Vuruldu hasarlı!';
       } else {
         if (shot === 'miss') label += `, ${oppName} karavana attı`;
         else label += ', Boş deniz';
@@ -608,17 +685,46 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
     }
   };
 
+  // Fleet Statistics
+  const myShipsAlive = (myPlayerData?.ships || []).filter(s => !s.isSunk).length;
+  const oppShipsSunk = (opponentData?.ships || []).filter(s => s.isSunk).length;
+  const oppShipsAlive = 5 - oppShipsSunk;
+  const myTotalShots = Object.keys(myPlayerData?.shots || {}).length;
+  const myTotalHits = Object.values(myPlayerData?.shots || {}).filter(s => s === 'hit').length;
+  const myAccuracy = myTotalShots > 0 ? Math.round((myTotalHits / myTotalShots) * 100) : 0;
+
+  // Selected cell state for Accessible Quick Aim
+  const currentAimPos = `${selectedRow}-${selectedCol}`;
+  const currentAimShot = myPlayerData?.shots?.[currentAimPos];
+  const currentAimCoord = `${ROW_LETTERS[selectedRow]}-${selectedCol + 1}`;
+
   return (
-    <div className="flex flex-col h-full bg-neutral-950 text-white rounded-3xl border border-white/10 overflow-hidden font-sans">
-      {/* Top Accessible Bar */}
-      <div className="bg-neutral-900 px-4 py-2 border-b border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs">
+    <div className="flex flex-col h-full bg-slate-950 text-slate-100 rounded-3xl border border-slate-800 shadow-2xl overflow-hidden font-sans select-none">
+      {/* Top Tactical Status Bar */}
+      <div className="bg-slate-900/90 border-b border-slate-800 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs backdrop-blur-md">
         <div className="flex items-center gap-2">
-          <span className="font-bold text-blue-400">Erişilebilir Amiral Battı</span>
+          <div className="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse" />
+          <span className="font-extrabold uppercase tracking-wider text-blue-400 flex items-center gap-1.5">
+            <Radio size={14} /> Amiral Battı Taktik Köprüsü
+          </span>
+          <span className="hidden sm:inline text-slate-500">|</span>
+          <span className="hidden sm:inline text-slate-400">
+            {state.phase === 'placement' ? 'Gemi Konuşlandırma' : state.phase === 'battle' ? 'Muharebe Alanı' : 'Sonuç'}
+          </span>
         </div>
-        <div className="flex items-center gap-3">
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={announceBoardSummary}
+            className="px-2.5 py-1 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-lg border border-slate-700 flex items-center gap-1.5 transition-all text-xs font-semibold"
+            aria-label="Durumu Seslendir (Kısayol: S)"
+          >
+            <Volume2 size={14} />
+            <span className="hidden sm:inline">Durum Oku</span>
+          </button>
           <button
             onClick={() => setShowHelpModal(true)}
-            className="p-1.5 text-neutral-400 hover:text-white rounded hover:bg-neutral-800 transition-colors"
+            className="p-1.5 bg-slate-800 hover:bg-slate-700 active:scale-95 text-slate-300 hover:text-white rounded-lg border border-slate-700 transition-all"
             aria-label="Yardım ve Kısayollar"
           >
             <HelpCircle size={16} />
@@ -626,121 +732,532 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
         </div>
       </div>
 
-      {/* Header */}
-      <header className="p-4 border-b border-white/10 flex flex-wrap items-center justify-between gap-4 bg-neutral-900/60 backdrop-blur-md">
+      {/* Naval Header & Fleet Status */}
+      <header className="p-4 bg-gradient-to-r from-slate-900 via-slate-900/95 to-slate-900 border-b border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="flex items-center gap-3">
-          <div className="p-2.5 bg-blue-500/20 text-blue-400 rounded-2xl border border-blue-500/30">
+          <div className="w-12 h-12 rounded-2xl bg-blue-600/20 border border-blue-500/30 flex items-center justify-center text-blue-400 shadow-inner">
             <Anchor size={24} />
           </div>
           <div>
-            <h2 className="font-black text-xl tracking-tight uppercase flex items-center gap-2">
-              Amiral Battı
-              {state.phase === 'battle' && (
-                <span className="text-xs px-2 py-0.5 bg-rose-500/20 text-rose-400 rounded-full font-bold">
-                  Savaş Devam Ediyor
-                </span>
-              )}
-            </h2>
-            <p className="text-xs text-neutral-400 font-medium">
-              {state.phase === 'placement' ? 'Gemilerinizi 10x10 haritaya yerleştirin' : state.phase === 'battle' ? 'Hedef koordinatlara top ateşi açın' : 'Savaş sona erdi'}
+            <div className="flex items-center gap-2">
+              <h1 className="font-black text-lg sm:text-xl tracking-tight uppercase text-white">
+                Amiral Battı
+              </h1>
+              <span className="px-2 py-0.5 rounded-full text-[11px] font-bold uppercase tracking-wider bg-slate-800 text-slate-300 border border-slate-700">
+                10x10 Harita
+              </span>
+            </div>
+            <p className="text-xs text-slate-400 font-medium">
+              {state.phase === 'placement' 
+                ? 'Donanmanızı stratejik olarak gizleyin ve savaşa hazırlanın'
+                : state.phase === 'battle'
+                ? `Hedef koordinatları belirleyin, düşman donanmasını yok edin`
+                : 'Muharebe sonuçlandı'}
             </p>
           </div>
         </div>
 
+        {/* Dynamic Turn Indicator */}
         {state.phase === 'battle' && (
-          <div className={`px-4 py-2 rounded-2xl text-xs font-black uppercase tracking-wider border shadow-lg ${
-            state.turn === user.uid ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-400 animate-pulse' : 'bg-neutral-900 border-white/10 text-neutral-400'
-          }`}>
-            {state.turn === user.uid ? '🎯 Senin Sıran! Ateş Et' : `⏳ ${opponentData?.displayName || 'Rakip'} Sırası`}
+          <div className="flex items-center gap-3 self-start sm:self-auto">
+            <div className={`px-4 py-2 rounded-2xl text-xs sm:text-sm font-black uppercase tracking-wider border shadow-xl flex items-center gap-2 transition-all ${
+              isMyTurn
+                ? 'bg-emerald-500/20 border-emerald-500/50 text-emerald-300 shadow-emerald-950/50 animate-pulse'
+                : 'bg-slate-900 border-slate-700 text-slate-400'
+            }`}>
+              {isMyTurn ? (
+                <>
+                  <Crosshair size={18} className="text-emerald-400 animate-spin" />
+                  <span>🎯 Sizin Sıranız! Ateş Açın</span>
+                </>
+              ) : (
+                <>
+                  <Waves size={18} className="text-slate-500 animate-bounce" />
+                  <span>⏳ {opponentData?.displayName || 'Rakip'} Nişan Alıyor...</span>
+                </>
+              )}
+            </div>
           </div>
         )}
       </header>
 
-      {/* Main Container */}
-      <main className="flex-1 overflow-y-auto p-4 lg:p-6 flex flex-col items-center gap-6">
+      {/* Fleet Comparison Deck (During Battle) */}
+      {state.phase === 'battle' && (
+        <div className="grid grid-cols-2 gap-2 sm:gap-4 px-4 py-2.5 bg-slate-950/80 border-b border-slate-800 text-xs">
+          {/* My Fleet Card */}
+          <div className="p-2.5 rounded-2xl bg-slate-900/60 border border-blue-500/20 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-blue-400 flex items-center gap-1.5 text-xs truncate">
+                <Shield size={14} /> {myPlayerData?.displayName || 'Senin Filon'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-blue-500/20 text-blue-300 font-extrabold text-[11px]">
+                {myShipsAlive} / 5 Sağlam
+              </span>
+            </div>
+            {/* Visual Ship Pips */}
+            <div className="flex items-center gap-1">
+              {(myPlayerData?.ships || []).map((s, idx) => (
+                <div 
+                  key={idx}
+                  title={`${s.name}: ${s.isSunk ? 'BATTI' : 'Sağlam'}`}
+                  className={`h-2 flex-1 rounded-sm transition-all ${
+                    s.isSunk ? 'bg-rose-600/50 border border-rose-500/40' : 'bg-blue-500 shadow-sm shadow-blue-500/50'
+                  }`} 
+                />
+              ))}
+            </div>
+          </div>
+
+          {/* Opponent Fleet Card */}
+          <div className="p-2.5 rounded-2xl bg-slate-900/60 border border-emerald-500/20 flex flex-col gap-1.5">
+            <div className="flex items-center justify-between">
+              <span className="font-black text-emerald-400 flex items-center gap-1.5 text-xs truncate">
+                <Target size={14} /> {opponentData?.displayName || 'Düşman Filosu'}
+              </span>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/20 text-emerald-300 font-extrabold text-[11px]">
+                {oppShipsSunk} / 5 Batırıldı
+              </span>
+            </div>
+            {/* Visual Ship Sunk Pips */}
+            <div className="flex items-center gap-1">
+              {Array.from({ length: 5 }).map((_, idx) => {
+                const isSunk = idx < oppShipsSunk;
+                return (
+                  <div 
+                    key={idx} 
+                    className={`h-2 flex-1 rounded-sm transition-all ${
+                      isSunk ? 'bg-emerald-500 shadow-sm shadow-emerald-500/50' : 'bg-slate-800 border border-slate-700'
+                    }`} 
+                  />
+                );
+              })}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Main Content Area */}
+      <main className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 flex flex-col items-center gap-5">
+        
+        {/* =========================================================================
+            PHASE 1: FLEET PLACEMENT
+            ========================================================================= */}
         {state.phase === 'placement' && (
-          <div className="w-full max-w-3xl space-y-6">
-            <div className="bg-neutral-900 border border-white/10 rounded-3xl p-6 shadow-2xl">
-              <h3 className="text-base font-black uppercase tracking-widest text-blue-400 mb-4 flex items-center gap-2">
-                <Ship size={18} /> Donanmanızı Konumlandırın
-              </h3>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                <div className="space-y-4">
-                  <p className="text-xs text-neutral-400">
-                    Gemilerinizi ızgarada uygun karelere yerleştirin veya tek tıkla otomatik dizin.
-                  </p>
-                  <div className="flex flex-wrap gap-2">
+          <div className="w-full max-w-4xl space-y-6">
+            <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-4 sm:p-6 shadow-2xl">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4 pb-3 border-b border-slate-800">
+                <h2 className="text-sm sm:text-base font-black uppercase tracking-wider text-blue-400 flex items-center gap-2">
+                  <Ship size={20} /> Donanma Konuşlandırma Alanı
+                </h2>
+                <span className="text-xs font-bold px-3 py-1 bg-slate-800 rounded-xl text-slate-300 border border-slate-700">
+                  {currentShipIndex < SHIPS_CONFIG.length 
+                    ? `${currentShipIndex + 1} / 5 Gemi Yerleştiriliyor` 
+                    : 'Tüm Gemiler Konuşlandı'}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+                
+                {/* Left Controls & Ship Selection */}
+                <div className="lg:col-span-5 space-y-4">
+                  {/* Action Buttons */}
+                  <div className="grid grid-cols-3 gap-2">
                     <button
-                      onClick={() => setPlacementOrientation(prev => prev === 'h' ? 'v' : 'h')}
-                      className="px-3 py-2 bg-neutral-800 hover:bg-neutral-700 rounded-xl text-xs font-bold flex items-center gap-1.5 border border-white/10"
+                      onClick={togglePlacementOrientation}
+                      className="p-3 bg-slate-800 hover:bg-slate-700 active:scale-95 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1.5 border border-slate-700 transition-all text-slate-200"
+                      aria-label={`Gemi Yönünü Değiştir. Şu anki yön: ${placementOrientation === 'h' ? 'Yatay' : 'Dikey'}. Kısayol: R`}
                     >
-                      <RotateCcw size={14} /> Yön: {placementOrientation === 'h' ? 'Yatay' : 'Dikey'}
+                      <RotateCcw size={16} className="text-blue-400" />
+                      <span>{placementOrientation === 'h' ? 'Yatay ↔' : 'Dikey ↕'}</span>
                     </button>
+
                     <button
                       onClick={autoPlaceShips}
-                      className="px-3 py-2 bg-blue-600 hover:bg-blue-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5"
+                      className="p-3 bg-blue-600 hover:bg-blue-500 active:scale-95 text-white rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1.5 shadow-lg shadow-blue-900/30 transition-all"
+                      aria-label="Tüm gemileri otomatik olarak rastgele yerleştir"
                     >
-                      <Play size={14} /> Otomatik Yerleştir
+                      <Play size={16} />
+                      <span>Oto Diz</span>
                     </button>
+
                     <button
                       onClick={resetPlacement}
-                      className="px-3 py-2 bg-rose-600/20 text-rose-400 hover:bg-rose-600/30 rounded-xl text-xs font-bold flex items-center gap-1.5"
+                      disabled={!myPlayerData?.ships?.length}
+                      className="p-3 bg-rose-600/20 text-rose-400 hover:bg-rose-600/30 disabled:opacity-40 disabled:pointer-events-none active:scale-95 rounded-2xl text-xs font-bold flex flex-col items-center justify-center gap-1.5 border border-rose-500/20 transition-all"
+                      aria-label="Tüm gemileri sıfırla ve yeniden diz"
                     >
-                      <X size={14} /> Sıfırla
+                      <X size={16} />
+                      <span>Sıfırla</span>
                     </button>
                   </div>
 
+                  {/* Ship List Tray */}
                   <div className="space-y-2">
-                    <p className="text-xs font-black uppercase tracking-widest text-neutral-500">Sıradaki Gemi</p>
-                    {currentShipIndex < SHIPS_CONFIG.length ? (
-                      <div className="p-3 bg-blue-500/10 border border-blue-500/20 rounded-2xl flex items-center justify-between">
-                        <span className="font-bold text-sm text-blue-300">{SHIPS_CONFIG[currentShipIndex].name}</span>
-                        <span className="text-xs bg-blue-500/30 text-blue-300 font-black px-2.5 py-1 rounded-lg">
-                          {SHIPS_CONFIG[currentShipIndex].size} Birim
-                        </span>
+                    <p className="text-[11px] font-black uppercase tracking-wider text-slate-400">
+                      Gemi Filosu
+                    </p>
+                    <div className="space-y-1.5">
+                      {SHIPS_CONFIG.map((config, idx) => {
+                        const isPlaced = (myPlayerData?.ships || []).some(s => s.name === config.name);
+                        const isCurrent = idx === currentShipIndex;
+
+                        return (
+                          <div
+                            key={config.id}
+                            className={`p-3 rounded-2xl border transition-all flex items-center justify-between ${
+                              isCurrent
+                                ? 'bg-blue-600/20 border-blue-500 text-blue-200 shadow-md ring-1 ring-blue-500/50'
+                                : isPlaced
+                                ? 'bg-emerald-950/30 border-emerald-500/30 text-emerald-300 opacity-80'
+                                : 'bg-slate-900 border-slate-800 text-slate-400'
+                            }`}
+                          >
+                            <div className="flex items-center gap-2.5">
+                              <span className="text-lg">{config.icon}</span>
+                              <div>
+                                <p className="font-bold text-xs">{config.name}</p>
+                                <p className="text-[10px] text-slate-500">{config.desc}</p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-2">
+                              {/* Visual Size Blocks */}
+                              <div className="flex gap-0.5">
+                                {Array.from({ length: config.size }).map((_, i) => (
+                                  <div 
+                                    key={i} 
+                                    className={`w-2.5 h-3.5 rounded-xs ${
+                                      isPlaced ? 'bg-emerald-500' : isCurrent ? 'bg-blue-400' : 'bg-slate-700'
+                                    }`} 
+                                  />
+                                ))}
+                              </div>
+                              {isPlaced && <CheckCircle2 size={16} className="text-emerald-400" />}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Ready Status Notice */}
+                  {myPlayerData?.isReady && (
+                    <div className="p-4 bg-emerald-500/10 border border-emerald-500/30 rounded-2xl flex items-center gap-3 text-emerald-300">
+                      <CheckCircle2 size={24} className="text-emerald-400 flex-shrink-0" />
+                      <div className="text-xs">
+                        <p className="font-bold">Filonuz savaşa hazır!</p>
+                        <p className="text-slate-400 text-[11px]">
+                          {opponentData?.isReady 
+                            ? 'Rakip de hazır, muharebe başlıyor...' 
+                            : 'Rakip donanmanın mevzilenmesi bekleniyor...'}
+                        </p>
                       </div>
-                    ) : (
-                      <div className="p-4 bg-emerald-500/10 border border-emerald-500/20 rounded-2xl flex flex-col gap-1 text-emerald-400">
-                        <div className="flex items-center gap-2 font-bold text-sm">
-                          <CheckCircle2 size={18} /> Tüm gemiler yerleştirildi!
-                        </div>
-                        {!opponentData?.isReady && (
-                          <p className="text-xs text-neutral-400 animate-pulse">Rakibin hazır olması bekleniyor...</p>
-                        )}
-                      </div>
-                    )}
+                    </div>
+                  )}
+                </div>
+
+                {/* Right Placement Grid */}
+                <div className="lg:col-span-7 flex flex-col items-center">
+                  <p className="text-xs text-slate-400 mb-2 font-medium">
+                    Yerleştirmek istediğiniz başlangıç karesine dokunun veya tıklayın:
+                  </p>
+                  <div className="overflow-x-auto max-w-full p-2 bg-slate-950 rounded-3xl border border-slate-800 shadow-inner">
+                    <table className="border-collapse" role="grid" aria-label="Gemi Yerleştirme Haritası">
+                      <thead>
+                        <tr>
+                          <th className="w-7 h-7 sm:w-8 sm:h-8 text-[11px] text-slate-500 font-bold"></th>
+                          {COL_NUMBERS.map(col => (
+                            <th key={col} className="w-7 h-7 sm:w-8 sm:h-8 text-[11px] text-slate-400 font-extrabold text-center">
+                              {col}
+                            </th>
+                          ))}
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {ROW_LETTERS.map((letter, r) => (
+                          <tr key={letter}>
+                            <th className="w-7 h-7 sm:w-8 sm:h-8 text-[11px] text-slate-400 font-extrabold text-center">
+                              {letter}
+                            </th>
+                            {COL_NUMBERS.map((_, c) => {
+                              const pos = `${r}-${c}`;
+                              const isShip = (myPlayerData?.ships || []).some(s => (s.positions || []).includes(pos));
+                              
+                              // Check if cell is in hover placement preview
+                              let isHoverPreview = false;
+                              if (hoverPlacementPos && currentShipIndex < SHIPS_CONFIG.length) {
+                                const cfg = SHIPS_CONFIG[currentShipIndex];
+                                for (let i = 0; i < cfg.size; i++) {
+                                  const pr = placementOrientation === 'v' ? hoverPlacementPos.r + i : hoverPlacementPos.r;
+                                  const pc = placementOrientation === 'h' ? hoverPlacementPos.c + i : hoverPlacementPos.c;
+                                  if (pr === r && pc === c) {
+                                    isHoverPreview = true;
+                                    break;
+                                  }
+                                }
+                              }
+
+                              return (
+                                <td key={c} className="p-0.5">
+                                  <button
+                                    id={`cell-${r}-${c}`}
+                                    onKeyDown={(e) => handleKeyDown(e, r, c, false)}
+                                    onClick={() => placeShip(r, c)}
+                                    onMouseEnter={() => setHoverPlacementPos({ r, c })}
+                                    onMouseLeave={() => setHoverPlacementPos(null)}
+                                    disabled={myPlayerData?.isReady}
+                                    className={`w-7 h-7 sm:w-8 sm:h-8 rounded-lg border transition-all focus:outline-none focus:ring-2 focus:ring-blue-400 focus:z-10 text-xs font-bold flex items-center justify-center ${
+                                      isShip
+                                        ? 'bg-blue-600 border-blue-400 text-white shadow-md shadow-blue-900/50'
+                                        : isHoverPreview
+                                        ? 'bg-blue-500/30 border-blue-400 text-blue-200'
+                                        : 'bg-slate-900 border-slate-800 hover:bg-slate-800 text-transparent hover:border-slate-700'
+                                    }`}
+                                    aria-label={getCellAriaLabel(r, c, false)}
+                                  >
+                                    {isShip ? '⚓' : ''}
+                                  </button>
+                                </td>
+                              );
+                            })}
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
                   </div>
                 </div>
 
-                {/* Placement Grid */}
-                <div className="flex justify-center">
-                  <table className="border-collapse bg-neutral-950 rounded-2xl overflow-hidden border border-white/10 shadow-xl" role="grid" aria-label="Gemi Yerleştirme Alanı">
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* =========================================================================
+            PHASE 2: BATTLE (DUAL BOARDS WITH MOBILE VIEW SWITCHER)
+            ========================================================================= */}
+        {state.phase === 'battle' && (
+          <div className="w-full max-w-5xl space-y-4">
+
+            {/* Mobile View Switcher Tabs (<lg screens) */}
+            <div className="flex lg:hidden rounded-2xl bg-slate-900 p-1 border border-slate-800 shadow-lg">
+              <button
+                onClick={() => setMobileActiveTab('target')}
+                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                  mobileActiveTab === 'target'
+                    ? 'bg-emerald-600 text-white shadow-md shadow-emerald-900/40'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                aria-selected={mobileActiveTab === 'target'}
+                role="tab"
+              >
+                <Crosshair size={16} />
+                <span>🎯 Hedef Alanı (Ateş Et)</span>
+                {isMyTurn && <span className="w-2 h-2 rounded-full bg-white animate-ping" />}
+              </button>
+
+              <button
+                onClick={() => setMobileActiveTab('defense')}
+                className={`flex-1 py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                  mobileActiveTab === 'defense'
+                    ? 'bg-blue-600 text-white shadow-md shadow-blue-900/40'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                aria-selected={mobileActiveTab === 'defense'}
+                role="tab"
+              >
+                <Shield size={16} />
+                <span>🛡️ Savunma ({myShipsAlive}/5)</span>
+              </button>
+
+              <button
+                onClick={() => setMobileActiveTab('logs')}
+                className={`py-2.5 px-3 rounded-xl text-xs font-black transition-all flex items-center justify-center gap-1.5 ${
+                  mobileActiveTab === 'logs'
+                    ? 'bg-slate-700 text-white shadow-md'
+                    : 'text-slate-400 hover:text-white'
+                }`}
+                aria-selected={mobileActiveTab === 'logs'}
+                role="tab"
+              >
+                <ScrollText size={16} />
+                <span className="hidden sm:inline">Seyir</span>
+              </button>
+            </div>
+
+            {/* Accessible Quick Aim Console (Direct Row + Column Selector) */}
+            <div className="bg-slate-900/90 border border-slate-800 rounded-3xl p-3.5 sm:p-4 shadow-xl">
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                <span className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-1.5">
+                  <Crosshair size={16} /> Erişilebilir Hızlı Atış Konsolu
+                </span>
+                <span className={`text-[11px] font-bold px-2.5 py-0.5 rounded-full ${
+                  currentAimShot ? 'bg-rose-500/20 text-rose-300' : 'bg-emerald-500/20 text-emerald-300'
+                }`}>
+                  Hedef: {currentAimCoord} ({currentAimShot ? 'Daha Önce Ateş Edildi' : 'Temiz Hedef'})
+                </span>
+              </div>
+
+              {/* Row & Col Selectors */}
+              <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
+                {/* Row Buttons (A-J) */}
+                <div className="sm:col-span-5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Satır (A-J)
+                  </p>
+                  <div className="grid grid-cols-5 sm:grid-cols-10 gap-1">
+                    {ROW_LETTERS.map((letter, r) => (
+                      <button
+                        key={letter}
+                        onClick={() => {
+                          setSelectedRow(r);
+                          triggerHaptic('light');
+                        }}
+                        className={`h-8 rounded-lg text-xs font-black transition-all ${
+                          selectedRow === r
+                            ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-900/50 scale-105'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                        aria-label={`Satır ${letter}`}
+                      >
+                        {letter}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Col Buttons (1-10) */}
+                <div className="sm:col-span-5">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-slate-500 mb-1">
+                    Sütun (1-10)
+                  </p>
+                  <div className="grid grid-cols-5 sm:grid-cols-10 gap-1">
+                    {COL_NUMBERS.map((col, c) => (
+                      <button
+                        key={col}
+                        onClick={() => {
+                          setSelectedCol(c);
+                          triggerHaptic('light');
+                        }}
+                        className={`h-8 rounded-lg text-xs font-black transition-all ${
+                          selectedCol === c
+                            ? 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-900/50 scale-105'
+                            : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                        }`}
+                        aria-label={`Sütun ${col}`}
+                      >
+                        {col}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Fire Button */}
+                <div className="sm:col-span-2">
+                  <p className="text-[10px] font-bold uppercase tracking-wider text-transparent hidden sm:block mb-1">
+                    Ateş
+                  </p>
+                  <button
+                    onClick={() => fireShot(selectedRow, selectedCol)}
+                    disabled={!isMyTurn || !!currentAimShot}
+                    className={`w-full h-8 sm:h-9 rounded-xl text-xs font-black uppercase tracking-wider transition-all flex items-center justify-center gap-1.5 shadow-lg ${
+                      isMyTurn && !currentAimShot
+                        ? 'bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-white shadow-emerald-900/40 cursor-pointer animate-pulse'
+                        : 'bg-slate-800 text-slate-500 cursor-not-allowed opacity-60'
+                    }`}
+                    aria-label={`${currentAimCoord} koordinatına top ateşi aç`}
+                  >
+                    <Bomb size={15} />
+                    <span>Ateş Aç!</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Boards Grid Container (Dual on LG+, Tabbed on Mobile) */}
+            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+
+              {/* OPPONENT TARGET BOARD (Primary Action Area) */}
+              <div className={`space-y-3 flex flex-col items-center ${
+                mobileActiveTab === 'target' ? 'block' : 'hidden lg:flex'
+              }`}>
+                <div className="flex items-center justify-between w-full px-2">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-emerald-400 flex items-center gap-2">
+                    <Crosshair size={16} /> {opponentData?.displayName || 'Düşman'} Hedef Haritası
+                  </h3>
+                  <span className="text-xs text-emerald-300 font-extrabold px-2.5 py-0.5 rounded-full bg-emerald-500/10 border border-emerald-500/20">
+                    {oppShipsSunk} / 5 Batırıldı
+                  </span>
+                </div>
+
+                <div className="overflow-x-auto max-w-full p-2.5 bg-slate-900/90 border-2 border-emerald-500/30 rounded-3xl shadow-2xl">
+                  <table className="border-collapse" role="grid" aria-label={`${opponentData?.displayName || 'Düşman'} Hedef Haritası`}>
                     <thead>
                       <tr>
-                        <th className="w-8 h-8 text-[10px] text-neutral-600"></th>
-                        {Array.from({ length: GRID_SIZE }).map((_, i) => (
-                          <th key={i} className="w-8 h-8 text-[10px] text-neutral-600 font-bold">{i + 1}</th>
+                        <th className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-slate-500 font-bold"></th>
+                        {COL_NUMBERS.map(col => (
+                          <th key={col} className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-emerald-400/80 font-black text-center">
+                            {col}
+                          </th>
                         ))}
                       </tr>
                     </thead>
                     <tbody>
-                      {Array.from({ length: GRID_SIZE }).map((_, r) => (
-                        <tr key={r}>
-                          <th className="w-8 h-8 text-[10px] text-neutral-600 font-bold">{String.fromCharCode(65 + r)}</th>
-                          {Array.from({ length: GRID_SIZE }).map((_, c) => {
+                      {ROW_LETTERS.map((letter, r) => (
+                        <tr key={letter}>
+                          <th className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-emerald-400/80 font-black text-center">
+                            {letter}
+                          </th>
+                          {COL_NUMBERS.map((_, c) => {
                             const pos = `${r}-${c}`;
-                            const isShip = (myPlayerData?.ships || []).some(s => (s.positions || []).includes(pos));
+                            const shot = myPlayerData?.shots?.[pos];
+                            const sunkShip = (opponentData?.ships || []).find(s => s.isSunk && (s.positions || []).includes(pos));
+                            const isAimSelected = selectedRow === r && selectedCol === c;
+
                             return (
-                              <td key={c} className="p-0">
+                              <td key={c} className="p-0.5">
                                 <button
-                                  id={`cell-${r}-${c}`}
-                                  onKeyDown={(e) => handleKeyDown(e, r, c, false)}
-                                  onClick={() => placeShip(r, c)}
-                                  className={`w-8 h-8 border border-white/5 transition-all focus:outline-none focus:ring-2 focus:ring-blue-400 focus:z-10 ${
-                                    isShip ? 'bg-blue-600 shadow-[inset_0_0_8px_rgba(0,0,0,0.5)]' : 'hover:bg-white/5'
+                                  id={`opp-cell-${r}-${c}`}
+                                  onKeyDown={(e) => handleKeyDown(e, r, c, true)}
+                                  onClick={() => {
+                                    setSelectedRow(r);
+                                    setSelectedCol(c);
+                                    if (isMyTurn && !shot) {
+                                      fireShot(r, c);
+                                    } else if (!isMyTurn) {
+                                      triggerHaptic('warning');
+                                      announce('Şu anda sıra rakibinizde.');
+                                    } else if (shot) {
+                                      triggerHaptic('warning');
+                                      announce('Bu koordinata zaten ateş açıldı.');
+                                    }
+                                  }}
+                                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border transition-all focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:z-10 flex items-center justify-center relative touch-manipulation ${
+                                    isAimSelected
+                                      ? 'ring-2 ring-emerald-400 scale-105 z-10'
+                                      : ''
+                                  } ${
+                                    shot === 'hit'
+                                      ? 'bg-rose-950/80 border-rose-500 shadow-inner'
+                                      : shot === 'miss'
+                                      ? 'bg-slate-800/80 border-slate-700'
+                                      : isMyTurn
+                                      ? 'bg-slate-950 border-slate-800 hover:bg-emerald-950/40 hover:border-emerald-500/50 cursor-crosshair'
+                                      : 'bg-slate-950 border-slate-800/60 cursor-default'
                                   }`}
-                                  aria-label={getCellAriaLabel(r, c, false)}
-                                />
+                                  aria-label={getCellAriaLabel(r, c, true)}
+                                >
+                                  {shot === 'hit' && (
+                                    <div className="flex items-center justify-center animate-bounce">
+                                      <Flame size={18} className="text-rose-400" />
+                                      {sunkShip && <span className="absolute -top-1 -right-1 text-[10px]">☠️</span>}
+                                    </div>
+                                  )}
+                                  {shot === 'miss' && (
+                                    <div className="w-2.5 h-2.5 bg-cyan-200/50 rounded-full animate-ping" />
+                                  )}
+                                  {!shot && isAimSelected && (
+                                    <div className="w-2 h-2 bg-emerald-400 rounded-full" />
+                                  )}
+                                </button>
                               </td>
                             );
                           })}
@@ -750,225 +1267,252 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                   </table>
                 </div>
               </div>
-            </div>
-          </div>
-        )}
 
-        {state.phase === 'battle' && (
-          <div className="w-full max-w-5xl grid grid-cols-1 lg:grid-cols-2 gap-8">
-            {/* My Board */}
-            <div className="space-y-3 flex flex-col items-center">
-              <div className="flex items-center justify-between w-full px-2">
-                <h3 className="text-xs font-black uppercase tracking-widest text-neutral-400 flex items-center gap-2">
-                  <Anchor size={14} /> Senin Donanman
-                </h3>
-                <span className="text-xs text-blue-400 font-bold">
-                  {(myPlayerData?.ships || []).filter(s => !s.isSunk).length || 0} Gemi Hayatta
-                </span>
-              </div>
-              <table className="border-collapse bg-neutral-900 border-2 border-white/10 rounded-2xl overflow-hidden shadow-2xl" role="grid" aria-label="Senin Savunma Haritan">
-                <thead>
-                  <tr>
-                    <th className="w-9 h-9 text-[11px] text-neutral-600"></th>
-                    {Array.from({ length: GRID_SIZE }).map((_, i) => (
-                      <th key={i} className="w-9 h-9 text-[11px] text-neutral-600 font-bold">{i + 1}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {Array.from({ length: GRID_SIZE }).map((_, r) => (
-                    <tr key={r}>
-                      <th className="w-9 h-9 text-[11px] text-neutral-600 font-bold">{String.fromCharCode(65 + r)}</th>
-                      {Array.from({ length: GRID_SIZE }).map((_, c) => {
-                        const pos = `${r}-${c}`;
-                        const ship = (myPlayerData?.ships || []).find(s => (s.positions || []).includes(pos));
-                        const shot = opponentData?.shots[pos];
-                        return (
-                          <td key={c} className="p-0">
-                            <div
-                              className={`w-9 h-9 border border-white/5 flex items-center justify-center relative ${ship ? 'bg-blue-900/40' : ''}`}
-                              aria-label={getCellAriaLabel(r, c, false)}
-                            >
-                              {ship && !shot && <Ship size={14} className="text-blue-400/60" />}
-                              {shot === 'hit' && <Bomb size={18} className="text-rose-500 animate-pulse" />}
-                              {shot === 'miss' && <div className="w-2 h-2 bg-white/20 rounded-full" />}
-                            </div>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              {/* MY DEFENSE BOARD */}
+              <div className={`space-y-3 flex flex-col items-center ${
+                mobileActiveTab === 'defense' ? 'block' : 'hidden lg:flex'
+              }`}>
+                <div className="flex items-center justify-between w-full px-2">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-blue-400 flex items-center gap-2">
+                    <Shield size={16} /> Senin Savunma Filom
+                  </h3>
+                  <span className="text-xs text-blue-300 font-extrabold px-2.5 py-0.5 rounded-full bg-blue-500/10 border border-blue-500/20">
+                    {myShipsAlive} / 5 Hayatta
+                  </span>
+                </div>
 
-            {/* Opponent Board */}
-            <div className="space-y-3 flex flex-col items-center">
-              <div className="flex items-center justify-between w-full px-2">
-                <h3 className="text-xs font-black uppercase tracking-widest text-emerald-400 flex items-center gap-2">
-                  <Target size={14} /> {opponentData?.displayName || 'Rakip'} Donanması (Ateş Et!)
-                </h3>
-                <span className="text-xs text-emerald-400 font-bold">
-                  {(opponentData?.ships || []).filter(s => s.isSunk).length || 0} Batırıldı
-                </span>
-              </div>
-              <table className="border-collapse bg-neutral-900 border-2 border-emerald-500/30 rounded-2xl overflow-hidden shadow-2xl" role="grid" aria-label={`${opponentData?.displayName || 'Rakip'} Hedef Haritası`}>
-                <thead>
-                  <tr>
-                    <th className="w-9 h-9 text-[11px] text-neutral-600"></th>
-                    {Array.from({ length: GRID_SIZE }).map((_, i) => (
-                      <th key={i} className="w-9 h-9 text-[11px] text-neutral-600 font-bold">{i + 1}</th>
-                    ))}
-                  </tr>
-                </thead>
-                <tbody>
-                  {Array.from({ length: GRID_SIZE }).map((_, r) => (
-                    <tr key={r}>
-                      <th className="w-9 h-9 text-[11px] text-neutral-600 font-bold">{String.fromCharCode(65 + r)}</th>
-                      {Array.from({ length: GRID_SIZE }).map((_, c) => {
-                        const pos = `${r}-${c}`;
-                        const shot = myPlayerData?.shots[pos];
-                        const sunkShip = (opponentData?.ships || []).find(s => s.isSunk && (s.positions || []).includes(pos));
+                <div className="overflow-x-auto max-w-full p-2.5 bg-slate-900/90 border-2 border-blue-500/30 rounded-3xl shadow-2xl">
+                  <table className="border-collapse" role="grid" aria-label="Senin Savunma Haritan">
+                    <thead>
+                      <tr>
+                        <th className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-slate-500 font-bold"></th>
+                        {COL_NUMBERS.map(col => (
+                          <th key={col} className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-blue-400/80 font-black text-center">
+                            {col}
+                          </th>
+                        ))}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {ROW_LETTERS.map((letter, r) => (
+                        <tr key={letter}>
+                          <th className="w-8 h-8 sm:w-9 sm:h-9 text-[11px] text-blue-400/80 font-black text-center">
+                            {letter}
+                          </th>
+                          {COL_NUMBERS.map((_, c) => {
+                            const pos = `${r}-${c}`;
+                            const ship = (myPlayerData?.ships || []).find(s => (s.positions || []).includes(pos));
+                            const shot = opponentData?.shots?.[pos];
 
-                        return (
-                          <td key={c} className="p-0">
-                            <button
-                              id={`opp-cell-${r}-${c}`}
-                              onKeyDown={(e) => handleKeyDown(e, r, c, true)}
-                              onClick={() => {
-                                if (state.turn !== user.uid) {
-                                  announce('Şu an sizin sıranız değil.');
-                                  return;
-                                }
-                                if (shot) {
-                                  announce('Bu koordinata zaten ateş ettiniz.');
-                                  return;
-                                }
-                                fireShot(r, c);
-                              }}
-                              aria-disabled={state.turn !== user.uid || !!shot}
-                              className={`w-9 h-9 border border-white/5 flex items-center justify-center transition-all focus:outline-none focus:ring-2 focus:ring-emerald-400 focus:z-10 ${
-                                state.turn === user.uid && !shot ? 'hover:bg-emerald-500/20 cursor-crosshair' : 'cursor-default'
-                              } ${sunkShip ? 'bg-rose-900/30' : ''}`}
-                              aria-label={getCellAriaLabel(r, c, true)}
-                            >
-                              {shot === 'hit' && (
-                                <div className="relative flex items-center justify-center">
-                                  <Bomb size={18} className="text-rose-500" />
-                                  {sunkShip && <Ship size={10} className="absolute -top-1 -right-1 text-white/40" />}
+                            return (
+                              <td key={c} className="p-0.5">
+                                <div
+                                  className={`w-8 h-8 sm:w-9 sm:h-9 rounded-lg border flex items-center justify-center relative ${
+                                    shot === 'hit'
+                                      ? 'bg-rose-900/70 border-rose-500 shadow-inner'
+                                      : ship
+                                      ? 'bg-blue-600/30 border-blue-500/50 shadow-sm'
+                                      : shot === 'miss'
+                                      ? 'bg-slate-800/80 border-slate-700'
+                                      : 'bg-slate-950 border-slate-800/60'
+                                  }`}
+                                  aria-label={getCellAriaLabel(r, c, false)}
+                                >
+                                  {ship && !shot && <Ship size={14} className="text-blue-300" />}
+                                  {shot === 'hit' && <Flame size={16} className="text-rose-400 animate-pulse" />}
+                                  {shot === 'miss' && <div className="w-2 h-2 bg-slate-400/40 rounded-full" />}
                                 </div>
-                              )}
-                              {shot === 'miss' && <div className="w-2 h-2 bg-white/20 rounded-full" />}
-                            </button>
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
+                              </td>
+                            );
+                          })}
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
             </div>
+
+            {/* Mobile Logs View */}
+            {mobileActiveTab === 'logs' && (
+              <div className="lg:hidden bg-slate-900 border border-slate-800 rounded-3xl p-4 shadow-xl">
+                <h4 className="text-xs font-black uppercase tracking-wider text-slate-400 mb-3 flex items-center gap-1.5">
+                  <ScrollText size={16} /> Muharebe Seyir Defteri
+                </h4>
+                <div className="space-y-2 max-h-64 overflow-y-auto pr-2">
+                  {state.logs.slice().reverse().map((log, i) => (
+                    <div key={i} className="p-2 bg-slate-950 rounded-xl border border-slate-800 text-xs text-slate-300">
+                      {log}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
           </div>
         )}
 
+        {/* =========================================================================
+            PHASE 3: FINISHED / GAME OVER
+            ========================================================================= */}
         {state.phase === 'finished' && (
           <motion.div
             initial={{ scale: 0.9, opacity: 0 }}
             animate={{ scale: 1, opacity: 1 }}
-            className="w-full max-w-md bg-neutral-900 border-2 border-emerald-500 rounded-3xl p-8 text-center shadow-2xl my-auto"
+            className="w-full max-w-md bg-slate-900/95 border-2 border-emerald-500/50 rounded-3xl p-6 sm:p-8 text-center shadow-2xl my-auto"
           >
-            <div className="w-20 h-20 bg-emerald-500/20 rounded-full flex items-center justify-center mx-auto mb-6 text-emerald-400">
+            <div className={`w-20 h-20 rounded-full flex items-center justify-center mx-auto mb-5 shadow-2xl ${
+              state.winner === user.uid
+                ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/40'
+                : 'bg-rose-500/20 text-rose-400 border border-rose-500/40'
+            }`}>
               <Trophy size={40} />
             </div>
-            <h2 className="text-3xl font-black uppercase tracking-tighter mb-2">Savaş Sona Erdi!</h2>
-            <p className="text-emerald-400 font-extrabold text-xl mb-6">
-              {state.winner === user.uid ? 'Tebrikler, Kazandınız!' : `${opponentData?.displayName || 'Rakip'} Kazandı!`}
+
+            <h2 className="text-2xl sm:text-3xl font-black uppercase tracking-tight mb-2 text-white">
+              Muharebe Sona Erdi!
+            </h2>
+
+            <p className={`font-extrabold text-lg sm:text-xl mb-6 ${
+              state.winner === user.uid ? 'text-emerald-400' : 'text-rose-400'
+            }`}>
+              {state.winner === user.uid
+                ? '🏆 Muhteşem Zafer! Düşman Filosu Batırıldı!'
+                : `⚓ ${opponentData?.displayName || 'Rakip'} Kazandı!`}
             </p>
+
+            {/* End Game Stats Overview */}
+            <div className="grid grid-cols-3 gap-2 bg-slate-950 p-4 rounded-2xl border border-slate-800 mb-6 text-xs">
+              <div>
+                <p className="text-slate-500 font-bold">Toplam Atış</p>
+                <p className="font-extrabold text-base text-white">{myTotalShots}</p>
+              </div>
+              <div>
+                <p className="text-slate-500 font-bold">İsabet</p>
+                <p className="font-extrabold text-base text-emerald-400">{myTotalHits}</p>
+              </div>
+              <div>
+                <p className="text-slate-500 font-bold">İsabet Oranı</p>
+                <p className="font-extrabold text-base text-blue-400">%{myAccuracy}</p>
+              </div>
+            </div>
+
             <button
               onClick={() => updateRoomState({ status: 'waiting', battleshipState: null })}
-              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 rounded-2xl font-bold transition-all text-white"
+              className="w-full py-4 bg-emerald-600 hover:bg-emerald-500 active:scale-95 rounded-2xl font-black text-white uppercase tracking-wider transition-all shadow-lg shadow-emerald-900/50"
             >
               Lobiye Dön
             </button>
           </motion.div>
         )}
+
       </main>
 
-      {/* Logs Footer */}
-      <footer className="h-32 border-t border-white/10 bg-neutral-900/80 p-4 overflow-y-auto custom-scrollbar" aria-label="Savaş Günlüğü">
-        <h4 className="text-[10px] font-black uppercase tracking-widest text-neutral-500 mb-2">Savaş Günlüğü</h4>
+      {/* Desktop Combat Log (Bottom Strip) */}
+      <footer className="hidden lg:block border-t border-slate-800 bg-slate-900/80 p-3 overflow-y-auto max-h-28" aria-label="Savaş Günlüğü">
+        <div className="flex items-center justify-between mb-1.5 px-1">
+          <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 flex items-center gap-1">
+            <ScrollText size={12} /> Muharebe Seyir Defteri
+          </span>
+          <span className="text-[10px] text-slate-500">
+            Son {Math.min(state.logs.length, 5)} bildirim
+          </span>
+        </div>
         <div className="space-y-1">
-          {state.logs.slice().reverse().map((log, i) => (
-            <p key={i} className="text-xs text-neutral-400 font-medium">
-              <span className="text-blue-400 mr-2">›</span> {log}
+          {state.logs.slice().reverse().slice(0, 4).map((log, i) => (
+            <p key={i} className="text-xs text-slate-400 font-medium truncate">
+              <span className="text-blue-400 mr-1.5">›</span> {log}
             </p>
           ))}
         </div>
       </footer>
 
       {/* Help Modal */}
-      {showHelpModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" role="dialog" aria-modal="true">
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-6 max-w-md w-full shadow-2xl relative">
-            <div className="flex items-center justify-between border-b border-white/10 pb-4 mb-4">
-              <h3 className="text-lg font-bold flex items-center gap-2 text-blue-400">
-                <HelpCircle size={20} /> Amiral Battı Kısayolları
-              </h3>
-              <button onClick={() => setShowHelpModal(false)} className="p-1.5 text-neutral-400 hover:text-white rounded-lg">
-                <X size={18} />
+      <AnimatePresence>
+        {showHelpModal && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-sm" role="dialog" aria-modal="true">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-slate-900 border border-slate-800 rounded-3xl p-6 max-w-md w-full shadow-2xl relative"
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-3 mb-4">
+                <h3 className="text-base font-black uppercase tracking-wider flex items-center gap-2 text-blue-400">
+                  <HelpCircle size={20} /> Amiral Battı Rehberi
+                </h3>
+                <button 
+                  onClick={() => setShowHelpModal(false)} 
+                  className="p-1.5 text-slate-400 hover:text-white rounded-lg hover:bg-slate-800"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs text-slate-300">
+                <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800">
+                  <p className="font-bold text-white mb-1">Oyunun Amacı</p>
+                  <p className="text-slate-400">
+                    Rakibin 10x10 haritasında gizlenmiş 5 gemisini (toplam 17 birim) isabetli top atışları yaparak batıran ilk oyuncu kazanır.
+                  </p>
+                </div>
+
+                <div className="p-2.5 bg-slate-950 rounded-xl border border-slate-800 space-y-1.5">
+                  <p className="font-bold text-white">Erişilebilir Kısayollar</p>
+                  <div className="flex justify-between border-b border-slate-800 py-1">
+                    <span className="font-semibold text-slate-300">Ok Tuşları</span>
+                    <span className="text-slate-400">Izgarada gezin</span>
+                  </div>
+                  <div className="flex justify-between border-b border-slate-800 py-1">
+                    <span className="font-semibold text-slate-300">Enter / Boşluk</span>
+                    <span className="text-slate-400">Gemi yerleştir / Ateş aç</span>
+                  </div>
+                  <div className="flex justify-between border-b border-slate-800 py-1">
+                    <span className="font-semibold text-slate-300">R Tuşu</span>
+                    <span className="text-slate-400">Gemi yönü (Yatay/Dikey)</span>
+                  </div>
+                  <div className="flex justify-between py-1">
+                    <span className="font-semibold text-slate-300">S Tuşu</span>
+                    <span className="text-slate-400">Muharebe durumunu seslendir</span>
+                  </div>
+                </div>
+
+                <div className="p-2.5 bg-blue-950/30 border border-blue-500/20 rounded-xl text-blue-300 text-[11px]">
+                  💡 <strong>Mobil ve TalkBack İpucu:</strong> Ekrandaki "Erişilebilir Hızlı Atış Konsolu" ile Satır ve Sütun seçerek 100 kare içinde kaybolmadan anında ateş edebilirsiniz.
+                </div>
+              </div>
+
+              <button
+                onClick={() => setShowHelpModal(false)}
+                className="mt-5 w-full py-3 bg-blue-600 hover:bg-blue-500 active:scale-95 rounded-xl font-bold text-white text-xs uppercase tracking-wider transition-all"
+              >
+                Anladım, Savaşa Devam Et
               </button>
-            </div>
-            <div className="space-y-3 text-sm text-neutral-300">
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">Ok Tuşları</span>
-                <span className="text-neutral-400">Izgarada koordinatlar arasında gezin</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">Enter / Boşluk</span>
-                <span className="text-neutral-400">Gemi yerleştir veya Hedefe ateş et</span>
-              </div>
-              <div className="flex justify-between py-1 border-b border-white/5">
-                <span className="font-bold">R Tuşu</span>
-                <span className="text-neutral-400">Gemi yerleştirme yönünü değiştir (Yatay / Dikey)</span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="font-bold">S Tuşu</span>
-                <span className="text-neutral-400">Donanma ve vuruş özetini seslendir</span>
-              </div>
-            </div>
-            <button onClick={() => setShowHelpModal(false)} className="mt-6 w-full py-3 bg-blue-600 hover:bg-blue-500 rounded-xl font-bold text-white text-sm">
-              Anladım
-            </button>
+            </motion.div>
           </div>
-        </div>
-      )}
+        )}
+      </AnimatePresence>
 
       {/* Mobile / APK Dedicated Bottom Action Dock */}
       <MobileGameActionBar
         gameTitle="Amiral Battı"
-        isMyTurn={state.phase === 'battle' ? state.turn === user.uid : state.phase === 'placement' && !myPlayerData?.isReady}
+        isMyTurn={state.phase === 'battle' ? isMyTurn : state.phase === 'placement' && !myPlayerData?.isReady}
         turnNotice={
           state.phase === 'placement'
-            ? myPlayerData?.isReady ? 'Filo Hazır - Rakip Bekleniyor' : 'Gemi Yerleşimi Yapılıyor'
+            ? myPlayerData?.isReady ? 'Filonuz Hazır - Rakip Bekleniyor' : 'Gemi Yerleşimi Yapılıyor'
             : state.phase === 'battle'
-            ? state.turn === user.uid ? '🎯 Senin Sıran - Atış Yap!' : '⏳ Rakibin Atışı Bekleniyor'
+            ? isMyTurn ? '🎯 Sıra Sizde - Hedef Seçip Ateş Edin!' : '⏳ Rakibin Atışı Bekleniyor'
             : 'Oyun Sona Erdi'
         }
         customStatus={
           state.phase === 'battle' ? (
             <span>
-              Batırılan: {opponentData?.ships?.filter(s => s.isSunk).length || 0}/5 Gemi
+              Batırılan: {oppShipsSunk}/5 Gemi
             </span>
           ) : undefined
         }
-        onReadState={() => {
-          if (state.phase === 'placement') {
-            announce(`Gemi Yerleşimi Evresi. ${myPlayerData?.ships?.length || 0} / 5 gemi yerleştirildi. Yön: ${placementOrientation === 'h' ? 'Yatay' : 'Dikey'}.`, 'assertive');
-          } else if (state.phase === 'battle') {
-            const isTurn = state.turn === user.uid;
-            announce(`Savaş Devam Ediyor. ${isTurn ? 'Sıra sizde, hedef koordinat seçip ateş ediniz.' : 'Rakibin atışı bekleniyor.'} Batırılan düşman gemisi: ${opponentData?.ships?.filter(s => s.isSunk).length || 0} / 5.`, 'assertive');
-          }
-        }}
+        onReadState={announceBoardSummary}
         primaryAction={
           state.phase === 'placement' && !myPlayerData?.isReady
             ? {
@@ -982,29 +1526,33 @@ export default function BattleshipGame({ room, user }: BattleshipGameProps) {
                 onClick: resetPlacement,
                 variant: 'danger'
               }
+            : state.phase === 'battle' && isMyTurn
+            ? {
+                label: `${currentAimCoord} Ateş Aç`,
+                onClick: () => fireShot(selectedRow, selectedCol),
+                variant: 'primary'
+              }
             : undefined
         }
         secondaryActions={[
           {
-            id: 'rotate-ship',
+            id: 'toggle-orientation-or-status',
             label: state.phase === 'placement' ? `Yön: ${placementOrientation === 'h' ? 'Yatay' : 'Dikey'}` : 'Filo Durumu',
             onClick: () => {
               if (state.phase === 'placement') {
-                const next = placementOrientation === 'h' ? 'v' : 'h';
-                setPlacementOrientation(next);
-                announce(`Gemi yerleşim yönü ${next === 'h' ? 'Yatay' : 'Dikey'} olarak değiştirildi.`);
+                togglePlacementOrientation();
               } else {
-                const myAlive = myPlayerData?.ships?.filter(s => !s.isSunk).length || 0;
-                const oppAlive = 5 - (opponentData?.ships?.filter(s => s.isSunk).length || 0);
-                announce(`Kalan filonuz: ${myAlive} gemi. Kalan düşman filosu: ${oppAlive} gemi.`);
+                announce(`Kalan filonuz: ${myShipsAlive} gemi. Kalan düşman: ${oppShipsAlive} gemi.`);
               }
             }
           },
-          {
-            id: 'auto-place',
-            label: 'Oto Diz',
-            onClick: autoPlaceShips
-          }
+          ...(state.phase === 'placement' && !myPlayerData?.isReady ? [
+            {
+              id: 'auto-place-btn',
+              label: 'Oto Diz',
+              onClick: autoPlaceShips
+            }
+          ] : [])
         ]}
       />
     </div>
