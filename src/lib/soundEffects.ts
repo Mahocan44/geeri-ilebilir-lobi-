@@ -4,6 +4,42 @@ class SoundEngine {
   public enabled: boolean = true;
   public volume: number = 0.8;
 
+  constructor() {
+    try {
+      const savedEnabled = localStorage.getItem('bulu_sfx_enabled');
+      if (savedEnabled !== null) {
+        this.enabled = savedEnabled !== 'false';
+      }
+      const savedVolume = localStorage.getItem('bulu_sfx_volume');
+      if (savedVolume !== null) {
+        const parsed = parseFloat(savedVolume);
+        if (!isNaN(parsed)) this.volume = Math.max(0, Math.min(1, parsed));
+      }
+    } catch (e) {}
+  }
+
+  public setEnabled(val: boolean) {
+    this.enabled = val;
+    try {
+      localStorage.setItem('bulu_sfx_enabled', val ? 'true' : 'false');
+    } catch (e) {}
+  }
+
+  public getEnabled(): boolean {
+    return this.enabled;
+  }
+
+  public setVolume(vol: number) {
+    this.volume = Math.max(0, Math.min(1, vol));
+    try {
+      localStorage.setItem('bulu_sfx_volume', this.volume.toString());
+    } catch (e) {}
+  }
+
+  public getVolume(): number {
+    return this.volume;
+  }
+
   private getContext(): AudioContext | null {
     if (!this.enabled) return null;
     if (!this.ctx) {

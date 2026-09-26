@@ -245,7 +245,8 @@ export const MobileLobbyHub: React.FC<MobileLobbyHubProps> = ({
               onOpenSettings();
             }}
             className="p-3 bg-neutral-800 hover:bg-neutral-700 active:bg-neutral-600 text-neutral-200 rounded-2xl border border-white/10"
-            aria-label="Ses ve Arayüz Ayarları"
+            aria-label="Ayarlar"
+            title="Ayarlar"
           >
             <Settings size={20} className="text-emerald-400" />
           </button>

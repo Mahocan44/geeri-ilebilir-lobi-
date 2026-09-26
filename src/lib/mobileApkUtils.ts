@@ -69,12 +69,44 @@ export function triggerHaptic(type: HapticType = 'light') {
 
 /**
  * Screen WakeLock Controller to prevent device sleep during active gameplay
+ * Battery & Heat Optimized: Automatically releases lock when app is hidden / screen off
  */
 class WakeLockController {
   private sentinel: any = null;
+  private isDesired: boolean = false;
+  private isListeningVisibility: boolean = false;
+
+  constructor() {
+    this.setupVisibilityListener();
+  }
+
+  private setupVisibilityListener() {
+    if (typeof document === 'undefined' || this.isListeningVisibility) return;
+    this.isListeningVisibility = true;
+
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'hidden') {
+        // App is in background or phone screen turned off -> release wake lock to prevent battery drain & overheating
+        if (this.sentinel) {
+          try {
+            this.sentinel.release();
+          } catch (e) {}
+          this.sentinel = null;
+        }
+      } else if (document.visibilityState === 'visible') {
+        // App returned to foreground -> re-request wake lock if still in active gameplay
+        if (this.isDesired && !this.sentinel) {
+          this.requestLock();
+        }
+      }
+    });
+  }
 
   public async requestLock() {
+    this.isDesired = true;
     if (typeof navigator === 'undefined' || !('wakeLock' in navigator)) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+
     try {
       if (!this.sentinel) {
         this.sentinel = await (navigator as any).wakeLock.request('screen');
@@ -88,6 +120,7 @@ class WakeLockController {
   }
 
   public releaseLock() {
+    this.isDesired = false;
     if (this.sentinel) {
       try {
         this.sentinel.release();

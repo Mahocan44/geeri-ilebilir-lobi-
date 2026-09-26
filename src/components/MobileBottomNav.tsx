@@ -102,7 +102,8 @@ export const MobileBottomNav: React.FC<MobileBottomNavProps> = ({
         type="button"
         onClick={handleSettingsClick}
         className="flex-1 py-1.5 flex flex-col items-center justify-center rounded-2xl text-neutral-400 hover:text-neutral-200 transition-all focus:outline-none"
-        aria-label="Ses ve Ekran Okuyucu Ayarları"
+        aria-label="Ayarlar"
+        title="Ayarlar"
       >
         <div className="p-1 rounded-xl">
           <Settings size={22} />

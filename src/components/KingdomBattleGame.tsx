@@ -23,7 +23,14 @@ import {
   Layers,
   Crown,
   UserPlus,
-  UserMinus
+  UserMinus,
+  Check,
+  Trophy,
+  RotateCcw,
+  MessageCircle,
+  Shield,
+  Zap,
+  CheckCircle
 } from 'lucide-react';
 import { announce } from '../lib/announcer';
 import { soundEffects } from '../lib/soundEffects';
@@ -32,11 +39,16 @@ import { createStartingDeck, createMarketDeck } from '../lib/kingdomCards';
 import { requestBotAIComment, speakAsBot } from '../lib/botAiService';
 import { triggerHaptic } from '../lib/mobileApkUtils';
 import { MobileGameActionBar } from './MobileGameActionBar';
+import { Friendship } from '../types';
+import { recordRecentPlayers } from '../lib/recentPlayers';
 
 interface KingdomBattleGameProps {
   room: Room;
   user: any;
   allUsers?: UserProfile[];
+  friendships?: Friendship[];
+  onSendFriendRequest?: (targetUserId: string) => Promise<void>;
+  onOpenPrivateChat?: (targetUser: UserProfile) => void;
 }
 
 const FACTION_THEMES: Record<CardFaction, { label: string; color: string; border: string; bg: string; badge: string; text: string }> = {
@@ -82,14 +94,25 @@ const FACTION_THEMES: Record<CardFaction, { label: string; color: string; border
   }
 };
 
-export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user, allUsers = [] }) => {
+export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ 
+  room, 
+  user, 
+  allUsers = [],
+  friendships = [],
+  onSendFriendRequest,
+  onOpenPrivateChat
+}) => {
   const isHost = room.createdBy === user.uid;
   const state = room.kingdomBattleState;
 
   const [showHelpModal, setShowHelpModal] = useState<boolean>(false);
+  const [mobileTab, setMobileTab] = useState<'hand' | 'market' | 'battle' | 'logs'>('hand');
+  // 4-Stage Sequential Turn Flow: 1. Kart Oyna -> 2. Saldır -> 3. Pazar Alışverişi -> 4. Turu Bitir
+  const [turnStep, setTurnStep] = useState<'play' | 'attack' | 'market' | 'end'>('play');
   const [focusedHandIdx, setFocusedHandIdx] = useState<number>(0);
   const [focusedMarketIdx, setFocusedMarketIdx] = useState<number>(0);
   const [selectedTargetPlayerId, setSelectedTargetPlayerId] = useState<string | null>(null);
+  const [sentFriendRequests, setSentFriendRequests] = useState<Record<string, boolean>>({});
 
   const prevActivePlayerRef = useRef<string | null>(null);
   const prevPhaseRef = useRef<string | null>(null);
@@ -229,6 +252,8 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
     (p: KingdomPlayerState) => p.id !== user.uid && !p.isEliminated && p.hp > 0
   );
 
+  const affordableMarketCount = state?.market?.filter(c => myPlayer && myPlayer.gold >= c.cost).length || 0;
+
   // Sync default target player if unset or eliminated
   useEffect(() => {
     if (livingEnemies.length > 0) {
@@ -239,6 +264,58 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       setSelectedTargetPlayerId(null);
     }
   }, [livingEnemies, selectedTargetPlayerId]);
+
+  // Friend status check helper
+  const getFriendStatus = useCallback((targetUid: string) => {
+    if (sentFriendRequests[targetUid]) return 'pending';
+    if (!friendships || !user) return 'none';
+    const f = friendships.find(item => 
+      (item.user1Id === user.uid && item.user2Id === targetUid) ||
+      (item.user1Id === targetUid && item.user2Id === user.uid)
+    );
+    if (!f) return 'none';
+    return f.status; // 'pending' | 'accepted'
+  }, [friendships, user, sentFriendRequests]);
+
+  const handleSendFriendRequest = async (targetUid: string, targetName: string) => {
+    if (!onSendFriendRequest) return;
+    setSentFriendRequests(prev => ({ ...prev, [targetUid]: true }));
+    triggerHaptic('medium');
+    soundEffects.playUiClick();
+    try {
+      await onSendFriendRequest(targetUid);
+      announce(`${targetName} kullanıcısına arkadaşlık isteği iletildi.`);
+    } catch (e) {
+      console.error(e);
+    }
+  };
+
+  // Record human opponents to Recent Players history
+  useEffect(() => {
+    if (!room || !user) return;
+    const humanPlayers = getPlayerList()
+      .filter(p => !p.isBot && p.id !== user.uid)
+      .map(p => ({ uid: p.id, displayName: p.displayName }));
+    if (humanPlayers.length > 0 && (state?.phase === 'turn_action' || state?.phase === 'game_finished')) {
+      recordRecentPlayers(user.uid, humanPlayers, 'Krallık Savaşları', room.name);
+    }
+  }, [room?.id, state?.phase, user?.uid, getPlayerList, room?.name]);
+
+  // Auto switch mobile tab and turnStep on player turn
+  useEffect(() => {
+    if (isMyTurn && myPlayer) {
+      if (myPlayer.hand.length > 0) {
+        setTurnStep('play');
+        setMobileTab('hand');
+      } else if (myPlayer.attack > 0) {
+        setTurnStep('attack');
+        setMobileTab('battle');
+      } else {
+        setTurnStep('market');
+        setMobileTab('market');
+      }
+    }
+  }, [isMyTurn]);
 
   // Turn changes announcement and sound cue
   useEffect(() => {
@@ -1459,6 +1536,228 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         </div>
       </header>
 
+      {/* Desktop & Mobile Interactive Turn Step Indicator (Sıralı Aşama Çubuğu) */}
+      {state?.phase === 'turn_action' && (
+        <div className="bg-neutral-950/95 border-b border-white/10 px-3 sm:px-6 py-2.5 backdrop-blur-md sticky top-0 z-30 shadow-lg">
+          <div className="max-w-7xl mx-auto flex flex-col md:flex-row md:items-center justify-between gap-2.5">
+            {/* Steps Track */}
+            <div className="flex items-center gap-1 sm:gap-2 overflow-x-auto no-scrollbar py-0.5">
+              {[
+                { step: 'play' as const, num: '1', title: 'Kartlarını Oyna', icon: Layers, count: myPlayer?.hand?.length || 0, badge: `${myPlayer?.hand?.length || 0} Kart` },
+                { step: 'attack' as const, num: '2', title: 'Hedef Seç & Saldır', icon: Swords, count: myPlayer?.attack || 0, badge: `${myPlayer?.attack || 0} Güç` },
+                { step: 'market' as const, num: '3', title: 'Pazar Alışverişi', icon: Coins, count: myPlayer?.gold || 0, badge: `${myPlayer?.gold || 0} Altın` },
+                { step: 'end' as const, num: '4', title: 'Turu Tamamla', icon: CheckCircle, badge: '5 Yeni Kart' }
+              ].map((s) => {
+                const isActive = isMyTurn && turnStep === s.step;
+                const StepIcon = s.icon;
+
+                return (
+                  <button
+                    key={s.step}
+                    onClick={() => {
+                      setTurnStep(s.step);
+                      if (s.step === 'play') setMobileTab('hand');
+                      else if (s.step === 'attack') setMobileTab('battle');
+                      else if (s.step === 'market') setMobileTab('market');
+                      else setMobileTab('hand');
+                      triggerHaptic('light');
+                      soundEffects.playUiClick();
+                    }}
+                    className={`flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all shrink-0 ${
+                      isActive
+                        ? s.step === 'play'
+                          ? 'bg-purple-600 border-purple-400 text-white shadow-md shadow-purple-900/50 ring-2 ring-purple-400/40'
+                          : s.step === 'attack'
+                          ? 'bg-rose-600 border-rose-400 text-white shadow-md shadow-rose-900/50 ring-2 ring-rose-400/40'
+                          : s.step === 'market'
+                          ? 'bg-amber-600 border-amber-400 text-white shadow-md shadow-amber-900/50 ring-2 ring-amber-400/40'
+                          : 'bg-emerald-600 border-emerald-400 text-white shadow-md shadow-emerald-900/50 ring-2 ring-emerald-400/40'
+                        : 'bg-neutral-900/80 border-white/10 text-neutral-400 hover:text-white hover:border-white/20'
+                    }`}
+                  >
+                    <span className={`w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-black ${
+                      isActive ? 'bg-white text-neutral-950' : 'bg-neutral-800 text-neutral-400'
+                    }`}>
+                      {s.num}
+                    </span>
+                    <StepIcon size={14} />
+                    <span className="whitespace-nowrap">{s.title}</span>
+                    <span className={`text-[10px] px-1.5 py-0.2 rounded-md font-mono ${
+                      isActive ? 'bg-black/25 text-white' : 'bg-neutral-800 text-neutral-400'
+                    }`}>
+                      {s.badge}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Turn Guidance / Quick Phase Action Buttons */}
+            {isMyTurn ? (
+              <div className="flex items-center gap-2 shrink-0 self-end md:self-auto">
+                {turnStep === 'play' && (
+                  <>
+                    <button
+                      onClick={handlePlayAllCards}
+                      disabled={!myPlayer || myPlayer.hand.length === 0}
+                      className="px-3 py-1.5 bg-purple-600 hover:bg-purple-500 disabled:opacity-40 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md active:scale-95 transition-all"
+                    >
+                      <Sparkles size={13} /> Tüm Kartları Masaya Sür
+                    </button>
+                    <button
+                      onClick={() => {
+                        setTurnStep('attack');
+                        setMobileTab('battle');
+                        triggerHaptic('light');
+                        soundEffects.playUiClick();
+                      }}
+                      className="px-3 py-1.5 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-white/10 rounded-xl text-xs font-bold flex items-center gap-1 transition-all"
+                    >
+                      Saldırıya Geç <ArrowRight size={13} />
+                    </button>
+                  </>
+                )}
+
+                {turnStep === 'attack' && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setTurnStep('market');
+                        setMobileTab('market');
+                        triggerHaptic('light');
+                        soundEffects.playUiClick();
+                      }}
+                      className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-amber-900/40 active:scale-95 transition-all"
+                    >
+                      <Coins size={14} /> Pazara Geç (Alışveriş Yap) <ArrowRight size={13} />
+                    </button>
+                  </>
+                )}
+
+                {turnStep === 'market' && (
+                  <>
+                    <button
+                      onClick={() => {
+                        setTurnStep('end');
+                        triggerHaptic('light');
+                        soundEffects.playUiClick();
+                      }}
+                      className="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-emerald-900/40 active:scale-95 transition-all"
+                    >
+                      <CheckCircle size={14} /> Alışveriş Bitti, Turu Tamamla <ArrowRight size={13} />
+                    </button>
+                  </>
+                )}
+
+                {/* Prominent End Turn Button (Always Available) */}
+                <button
+                  id="btn-end-turn-prominent"
+                  onClick={handleEndTurn}
+                  className={`px-4 py-1.5 rounded-xl text-xs font-black flex items-center gap-1.5 shadow-lg active:scale-95 transition-all ${
+                    turnStep === 'end'
+                      ? 'bg-emerald-500 hover:bg-emerald-400 text-black animate-pulse ring-2 ring-emerald-300'
+                      : 'bg-amber-500 hover:bg-amber-400 text-black'
+                  }`}
+                  aria-label="Turu Bitir ve 5 Yeni Kart Çek"
+                >
+                  <ArrowRight size={14} /> Turu Bitir
+                </button>
+              </div>
+            ) : (
+              <div className="flex items-center gap-2 text-xs text-neutral-400">
+                <span className="w-2 h-2 rounded-full bg-purple-400 animate-ping" />
+                <span>{state.players[state.activePlayerId || '']?.displayName || 'Rakip'} hamlesini yapıyor...</span>
+              </div>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Mobile Navigation Tabs (visible on mobile / tablet, hidden on desktop lg:hidden) */}
+      {state?.phase === 'turn_action' && (
+        <div className="lg:hidden px-3 py-2 bg-neutral-900/90 border-b border-white/10 flex items-center gap-1.5 overflow-x-auto no-scrollbar" role="tablist" aria-label="Krallık Savaşı Görünümleri">
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'hand'}
+            onClick={() => {
+              setMobileTab('hand');
+              triggerHaptic('light');
+              soundEffects.playUiClick();
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-1.5 transition-all min-h-[44px] ${
+              mobileTab === 'hand'
+                ? 'bg-purple-600 text-white shadow-md shadow-purple-900/40'
+                : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Layers size={14} />
+            <span>Kartlarım ({myPlayer?.hand?.length || 0})</span>
+          </button>
+
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'market'}
+            onClick={() => {
+              setMobileTab('market');
+              triggerHaptic('light');
+              soundEffects.playUiClick();
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-1.5 transition-all min-h-[44px] relative ${
+              mobileTab === 'market'
+                ? 'bg-amber-600 text-white shadow-md shadow-amber-900/40'
+                : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Coins size={14} />
+            <span>Pazar ({state?.market?.length || 0})</span>
+            {affordableMarketCount > 0 && isMyTurn && (
+              <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse ml-0.5" />
+            )}
+          </button>
+
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'battle'}
+            onClick={() => {
+              setMobileTab('battle');
+              triggerHaptic('light');
+              soundEffects.playUiClick();
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-1.5 transition-all min-h-[44px] relative ${
+              mobileTab === 'battle'
+                ? 'bg-rose-600 text-white shadow-md shadow-rose-900/40'
+                : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Swords size={14} />
+            <span>Saldırı & Rakipler</span>
+            {myPlayer && myPlayer.attack > 0 && isMyTurn && (
+              <span className="px-1.5 py-0.5 bg-rose-500 text-white text-[10px] font-black rounded-full ml-0.5 animate-bounce">
+                {myPlayer.attack}⚔️
+              </span>
+            )}
+          </button>
+
+          <button
+            role="tab"
+            aria-selected={mobileTab === 'logs'}
+            onClick={() => {
+              setMobileTab('logs');
+              triggerHaptic('light');
+              soundEffects.playUiClick();
+            }}
+            className={`px-3 py-2 rounded-xl text-xs font-bold shrink-0 flex items-center gap-1.5 transition-all min-h-[44px] ${
+              mobileTab === 'logs'
+                ? 'bg-indigo-600 text-white shadow-md shadow-indigo-900/40'
+                : 'bg-neutral-800/80 text-neutral-300 hover:bg-neutral-800'
+            }`}
+          >
+            <Sparkles size={14} />
+            <span>Günlük</span>
+          </button>
+        </div>
+      )}
+
       {/* Screen Reader Fast Triggers */}
       <div className="sr-only">
         <button onClick={announceCurrentStatus}>Kendi can ve kaynak durumumu oku</button>
@@ -1467,14 +1766,106 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
       </div>
 
       {/* Main Board Arena */}
-      <div className="flex-1 overflow-y-auto p-4 lg:p-6 grid grid-cols-1 lg:grid-cols-12 gap-6 custom-scrollbar">
+      <div className="flex-1 overflow-y-auto p-3 sm:p-4 lg:p-6 pb-48 lg:pb-8 grid grid-cols-1 lg:grid-cols-12 gap-4 lg:gap-6 custom-scrollbar">
+
+        {/* Game Finished Victory Podium */}
+        {state?.phase === 'game_finished' && (
+          <div className="lg:col-span-12 bg-gradient-to-br from-purple-950/80 via-neutral-900 to-neutral-950 border-2 border-purple-500/50 rounded-3xl p-6 sm:p-8 shadow-2xl text-center space-y-6 animate-fadeIn" role="dialog" aria-label="Krallık Savaşı Sonucu">
+            <div className="inline-flex p-4 rounded-3xl bg-amber-500/20 text-amber-300 border border-amber-500/40 shadow-lg">
+              <Crown size={48} className="animate-bounce" />
+            </div>
+            
+            <div>
+              <span className="text-xs font-black uppercase tracking-widest text-purple-400 block mb-1">
+                Savaş Tamamlandı
+              </span>
+              <h2 className="text-2xl sm:text-3xl font-black text-white">
+                {state.winnerId === user.uid ? '🏆 TEBRİKLER, ZAFER SİZİN!' : `👑 Kazanan: ${state.winnerName || 'Bilinmeyen Hükümdar'}`}
+              </h2>
+              <p className="text-sm text-neutral-300 mt-2 max-w-md mx-auto">
+                {state.winnerId === user.uid 
+                  ? 'Tüm rakiplerinizi alt ederek krallığın tek hakimi siz oldunuz!' 
+                  : `${state.winnerName} tüm krallıkları dize getirdi.`}
+              </p>
+            </div>
+
+            {/* Match Participants & Friend Action */}
+            <div className="max-w-xl mx-auto bg-neutral-950/70 border border-white/10 rounded-2xl p-4 text-left space-y-3">
+              <p className="text-xs font-black uppercase tracking-wider text-neutral-400">Oyuncular & Sıralama</p>
+              <div className="space-y-2">
+                {allPlayersList
+                  .slice()
+                  .sort((a, b) => b.hp - a.hp)
+                  .map((p, idx) => {
+                    const isWinner = p.id === state.winnerId;
+                    const friendStatus = getFriendStatus(p.id);
+                    return (
+                      <div key={p.id} className={`flex items-center justify-between p-3 rounded-xl border ${
+                        isWinner ? 'bg-amber-500/10 border-amber-500/30' : 'bg-neutral-900 border-white/5'
+                      }`}>
+                        <div className="flex items-center gap-3">
+                          <span className={`w-6 h-6 rounded-full flex items-center justify-center text-xs font-black ${
+                            isWinner ? 'bg-amber-500 text-black' : 'bg-neutral-800 text-neutral-400'
+                          }`}>
+                            {idx + 1}
+                          </span>
+                          <div>
+                            <p className="font-bold text-sm text-white flex items-center gap-1.5">
+                              {p.displayName}
+                              {p.id === user.uid && <span className="text-[10px] bg-purple-500/20 text-purple-300 px-1.5 py-0.5 rounded font-bold">Siz</span>}
+                              {isWinner && <Crown size={14} className="text-amber-400 inline" />}
+                            </p>
+                            <p className="text-[11px] text-neutral-400">
+                              {p.isBot ? 'Yapay Zeka Bot' : 'Oyuncu'} • {p.isEliminated ? 'Elendi' : `${p.hp} Can`}
+                            </p>
+                          </div>
+                        </div>
+
+                        {!p.isBot && p.id !== user.uid && (
+                          <div>
+                            {friendStatus === 'accepted' ? (
+                              <span className="text-xs text-emerald-400 font-bold bg-emerald-500/15 border border-emerald-500/30 px-2.5 py-1 rounded-xl flex items-center gap-1">
+                                <Check size={13} /> Arkadaş
+                              </span>
+                            ) : friendStatus === 'pending' ? (
+                              <span className="text-xs text-amber-400 font-bold bg-amber-500/15 border border-amber-500/30 px-2.5 py-1 rounded-xl">
+                                ⏳ İstek Bekliyor
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => handleSendFriendRequest(p.id, p.displayName)}
+                                className="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 shadow transition-all active:scale-95"
+                              >
+                                <UserPlus size={14} /> Arkadaş Ekle
+                              </button>
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+              </div>
+            </div>
+
+            {isHost && (
+              <div className="pt-2">
+                <button
+                  onClick={handleStartGame}
+                  className="px-6 py-3 bg-purple-600 hover:bg-purple-500 text-white rounded-2xl font-black text-sm uppercase tracking-wider flex items-center gap-2 mx-auto shadow-lg shadow-purple-900/40 transition-all focus:ring-2 focus:ring-purple-400 active:scale-95"
+                >
+                  <RotateCcw size={16} /> Yeni Savaş Başlat
+                </button>
+              </div>
+            )}
+          </div>
+        )}
         
-        {/* Left 8 Cols: Market, Player's Hand, Buildings & Battle Arena */}
-        <section className="lg:col-span-8 space-y-6" aria-label="Savaş Alanı ve Kartlar">
+        {/* Left 8 Cols: Player's Hand, Battle Arena & Attack Controls, Market, Buildings */}
+        <section className={`lg:col-span-8 space-y-4 lg:space-y-6 ${mobileTab !== 'hand' && mobileTab !== 'market' && mobileTab !== 'battle' ? 'hidden lg:block' : ''}`} aria-label="Savaş Alanı ve Kartlar">
           
           {/* Last Action Announcement Banner */}
           {state?.lastActionSummary && (
-            <div className="bg-purple-950/50 border border-purple-500/40 rounded-2xl px-4 py-3 text-sm text-purple-200 flex items-center justify-between gap-3 shadow-lg shadow-purple-950/50 animate-fadeIn" role="status">
+            <div className={`bg-purple-950/50 border border-purple-500/40 rounded-2xl px-4 py-3 text-sm text-purple-200 flex items-center justify-between gap-3 shadow-lg shadow-purple-950/50 animate-fadeIn ${mobileTab !== 'hand' ? 'hidden lg:flex' : 'flex'}`} role="status">
               <div className="flex items-center gap-2.5">
                 <Sparkles size={18} className="text-purple-400 shrink-0" aria-hidden="true" />
                 <div>
@@ -1485,18 +1876,348 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
             </div>
           )}
 
-          {/* Market Section (Ortak Pazar) */}
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black uppercase tracking-widest text-amber-400 flex items-center gap-2">
-                <Coins size={16} aria-hidden="true" /> Krallık Pazarı (Satın Alınabilir Kartlar)
-              </h3>
-              <button
-                onClick={announceMarketSummary}
-                className="text-[11px] font-bold text-amber-400 hover:underline"
-              >
-                Pazarı Seslendir
-              </button>
+          {/* Player Active Stats Bar */}
+          {myPlayer && (
+            <div className={`bg-neutral-900 border-2 border-purple-500/30 rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-xl ${mobileTab !== 'hand' && mobileTab !== 'battle' ? 'hidden lg:flex' : 'flex'}`}>
+              <div className="flex items-center gap-4">
+                {/* HP */}
+                <div className="flex items-center gap-2">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center border border-rose-500/30 font-black">
+                    <Heart size={20} />
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Can Puanı</p>
+                    <p className="text-xl font-black text-rose-400">{myPlayer.hp} / 50</p>
+                  </div>
+                </div>
+
+                {/* Gold */}
+                <div className="flex items-center gap-2">
+                  <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30 font-black">
+                    <Coins size={20} />
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Mevcut Altın</p>
+                    <p className="text-xl font-black text-amber-400">{myPlayer.gold}</p>
+                  </div>
+                </div>
+
+                {/* Attack */}
+                <div className="flex items-center gap-2">
+                  <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-300 flex items-center justify-center border border-rose-500/30 font-black">
+                    <Swords size={20} />
+                  </div>
+                  <div>
+                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Saldırı Gücü</p>
+                    <p className="text-xl font-black text-rose-300">{myPlayer.attack}</p>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mobile Quick Attack Action Shortcut */}
+              {isMyTurn && myPlayer.attack > 0 && (
+                <button
+                  onClick={() => {
+                    setTurnStep('attack');
+                    setMobileTab('battle');
+                    triggerHaptic('light');
+                    soundEffects.playUiClick();
+                  }}
+                  className="lg:hidden w-full py-2.5 px-4 bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white rounded-2xl font-black text-xs uppercase flex items-center justify-between shadow-lg shadow-rose-950/50 active:scale-95 transition-all"
+                >
+                  <span className="flex items-center gap-1.5"><Swords size={16} /> {myPlayer.attack} Saldırı Gücünüz Hazır!</span>
+                  <span className="flex items-center gap-1 font-bold">Rakiplere Vur <ArrowRight size={14} /></span>
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* 1. STEP: Hand Cards (Eldeki Kartlar) */}
+          <div className={`bg-neutral-900 border ${turnStep === 'play' && isMyTurn ? 'border-purple-500/60 ring-2 ring-purple-500/20' : 'border-white/10'} rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'hand' ? 'hidden lg:block' : 'block'}`} role="region" aria-label="Elinizdeki Kartlar Bölümü">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-full bg-purple-500/20 text-purple-400 border border-purple-500/40 text-xs font-black flex items-center justify-center">1</span>
+                <h3 className="text-xs font-black uppercase tracking-widest text-purple-400 flex items-center gap-2">
+                  <Layers size={16} /> Elinizdeki Kartlar ({myPlayer?.hand?.length || 0} Kart)
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                {isMyTurn && myPlayer && myPlayer.hand.length > 0 && (
+                  <button
+                    onClick={handlePlayAllCards}
+                    className="px-3 py-1 bg-purple-600 hover:bg-purple-500 text-white text-xs font-bold rounded-xl flex items-center gap-1.5 shadow-md active:scale-95 transition-all"
+                  >
+                    <Sparkles size={12} /> Tümünü Oyna (A)
+                  </button>
+                )}
+                {isMyTurn && (
+                  <button
+                    onClick={() => {
+                      setTurnStep('attack');
+                      setMobileTab('battle');
+                      triggerHaptic('light');
+                      soundEffects.playUiClick();
+                    }}
+                    className="px-3 py-1 bg-neutral-800 hover:bg-neutral-700 text-neutral-200 border border-white/10 text-xs font-bold rounded-xl flex items-center gap-1 transition-all"
+                  >
+                    Saldırıya Geç <ArrowRight size={12} />
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {myPlayer?.hand && myPlayer.hand.length > 0 ? (
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3" role="group" aria-label="Kart Listesi">
+                {myPlayer.hand.map((card, idx) => {
+                  const theme = FACTION_THEMES[card.faction] || FACTION_THEMES.tarafsiz;
+
+                  const cardDescription = [
+                    `${card.name}`,
+                    card.kind === 'yapi' ? 'Kule Savunma Yapısı' : 'Birlik veya Büyü Kartı',
+                    card.description,
+                    card.gold > 0 ? `+${card.gold} Altın` : '',
+                    card.attack > 0 ? `+${card.attack} Saldırı` : '',
+                    card.heal > 0 ? `+${card.heal} Can` : '',
+                    `(Kart ${idx + 1} / ${myPlayer.hand.length})`
+                  ].filter(Boolean).join('. ');
+
+                  return (
+                    <button
+                      key={card.id || `card-${idx}-${card.name}`}
+                      id={`hand-card-${idx}`}
+                      onClick={() => handlePlayCard(idx)}
+                      onKeyDown={(e) => handleHandKeyDown(e, idx)}
+                      onFocus={() => setFocusedHandIdx(idx)}
+                      tabIndex={0}
+                      disabled={!isMyTurn}
+                      aria-label={cardDescription}
+                      aria-posinset={idx + 1}
+                      aria-setsize={myPlayer.hand.length}
+                      className={`p-3.5 rounded-2xl border text-left flex flex-col justify-between transition-all relative ${
+                        theme.bg
+                      } ${
+                        isMyTurn 
+                          ? 'border-purple-400/50 hover:border-purple-400 hover:scale-105 cursor-pointer shadow-lg shadow-purple-500/10 focus:ring-4 focus:ring-purple-400 focus:outline-none ring-offset-2 ring-offset-neutral-900' 
+                          : 'border-white/10 opacity-75 cursor-default'
+                      }`}
+                    >
+                      <div>
+                        <div className="flex items-center justify-between text-xs mb-1.5">
+                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${theme.badge}`}>
+                            {theme.label}
+                          </span>
+                          <span className="text-[10px] font-black text-neutral-400 uppercase">
+                            {card.kind}
+                          </span>
+                        </div>
+                        <p className="font-black text-sm text-white leading-tight mb-1">{card.name}</p>
+                        <p className="text-[11px] text-neutral-300 line-clamp-3 leading-snug">{card.description}</p>
+                      </div>
+
+                      <div className="mt-3 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] font-black">
+                        {card.gold > 0 && <span className="text-amber-400">+{card.gold} Altın</span>}
+                        {card.attack > 0 && <span className="text-rose-400">+{card.attack} Hasar</span>}
+                        {card.heal > 0 && <span className="text-emerald-400">+{card.heal} Can</span>}
+                        {card.kind === 'yapi' && <span className="text-cyan-400 font-bold">🛡️ Kule</span>}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="p-6 bg-neutral-950/60 rounded-2xl border border-white/5 text-center text-xs text-neutral-400 space-y-2" tabIndex={0} role="status">
+                <p>Elinizdeki kartlar oynandı! Artık rakiplere saldırabilir veya pazara geçebilirsiniz.</p>
+                {isMyTurn && (
+                  <div className="flex items-center justify-center gap-2 pt-1">
+                    <button
+                      onClick={() => {
+                        setTurnStep('attack');
+                        setMobileTab('battle');
+                        triggerHaptic('light');
+                        soundEffects.playUiClick();
+                      }}
+                      className="px-3.5 py-1.5 bg-rose-600 hover:bg-rose-500 text-white rounded-xl text-xs font-bold flex items-center gap-1"
+                    >
+                      <Swords size={13} /> 2. Aşamaya Geç (Saldır)
+                    </button>
+                    <button
+                      onClick={() => {
+                        setTurnStep('market');
+                        setMobileTab('market');
+                        triggerHaptic('light');
+                        soundEffects.playUiClick();
+                      }}
+                      className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-bold flex items-center gap-1"
+                    >
+                      <Coins size={13} /> 3. Aşamaya Geç (Pazar)
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* 2. STEP: Attack & Targets Panel (Aşama 2: Hedef Seç ve Saldır) */}
+          {isMyTurn && livingEnemies.length > 0 && (
+            <div className={`bg-neutral-900 border ${turnStep === 'attack' ? 'border-rose-500/70 ring-2 ring-rose-500/20 shadow-rose-950/40' : 'border-white/10'} rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'battle' && mobileTab !== 'hand' ? 'hidden lg:block' : 'block'}`}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="w-6 h-6 rounded-full bg-rose-500/20 text-rose-400 border border-rose-500/40 text-xs font-black flex items-center justify-center">2</span>
+                  <h3 className="text-xs font-black uppercase tracking-widest text-rose-400 flex items-center gap-2">
+                    <Swords size={16} /> Saldırı Aşaması: Hedef Seç & Vur ({myPlayer?.attack || 0} Güç)
+                  </h3>
+                </div>
+
+                {/* Transition to Market Button */}
+                <button
+                  onClick={() => {
+                    setTurnStep('market');
+                    setMobileTab('market');
+                    triggerHaptic('light');
+                    soundEffects.playUiClick();
+                  }}
+                  className="px-3.5 py-1.5 bg-amber-600 hover:bg-amber-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 shadow-md shadow-amber-900/40 active:scale-95 transition-all"
+                >
+                  <Coins size={13} /> Pazar Bölümüne Geç <ArrowRight size={13} />
+                </button>
+              </div>
+
+              {(() => {
+                const selectedEnemy = livingEnemies.find(e => e.id === selectedTargetPlayerId) || livingEnemies[0];
+                const enemyBuildings = selectedEnemy?.buildings || [];
+                const hasCastleDefense = enemyBuildings.length > 0;
+                const canAttackAnyTower = enemyBuildings.some(b => (myPlayer?.attack || 0) >= (b.defense || 3));
+
+                return (
+                  <div className="bg-neutral-950/80 p-3.5 rounded-2xl border border-white/5 space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        <label htmlFor="select-attack-target-panel" className="text-xs font-bold text-rose-300">Hedef Rakip:</label>
+                        <select
+                          id="select-attack-target-panel"
+                          value={selectedTargetPlayerId || selectedEnemy?.id || ''}
+                          onChange={(e) => setSelectedTargetPlayerId(e.target.value)}
+                          className="bg-neutral-900 text-xs font-bold text-white px-2.5 py-1.5 rounded-xl border border-white/10 outline-none focus:ring-2 focus:ring-rose-400"
+                          aria-label="Saldırılacak Rakip Seçin"
+                        >
+                          {livingEnemies.map(e => (
+                            <option key={e.id} value={e.id}>
+                              {e.displayName} ({e.hp} Can{e.buildings.length > 0 ? `, 🛡️ ${e.buildings.length} Kule` : ', ⚔️ Savunmasız'})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        {hasCastleDefense ? (
+                          <span className="text-[11px] bg-cyan-500/20 text-cyan-300 font-bold px-2.5 py-1 rounded-lg border border-cyan-500/30">
+                            🛡️ {enemyBuildings.length} Kule Koruyor
+                          </span>
+                        ) : (
+                          <span className="text-[11px] bg-rose-500/20 text-rose-300 font-bold px-2.5 py-1 rounded-lg border border-rose-500/30">
+                            ⚔️ Savunmasız (Doğrudan Can Vurulabilir)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Attack Guidance Logic as requested: Kulesi varsa kulesini yıkar, yıkamıyorsa/saldıramıyorsa pazar bölümüne geç */}
+                    <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-white/5">
+                      <button
+                        id="btn-attack-target"
+                        onClick={() => selectedEnemy && handleAttackTarget(selectedEnemy.id)}
+                        disabled={!myPlayer || myPlayer.attack <= 0}
+                        className="px-4 py-2 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-xl font-black text-xs uppercase flex items-center gap-1.5 shadow-md shadow-rose-900/40 focus:ring-2 focus:ring-rose-400 focus:outline-none active:scale-95 transition-all"
+                        aria-label={
+                          myPlayer && myPlayer.attack > 0
+                            ? hasCastleDefense
+                              ? `${selectedEnemy?.displayName}'in Kulesine ${myPlayer.attack} Saldırı Yap`
+                              : `${selectedEnemy?.displayName}'e ${myPlayer.attack} Hasar Vur`
+                            : 'Saldırı gücünüz bulunmuyor'
+                        }
+                      >
+                        {hasCastleDefense ? <Building size={14} /> : <Swords size={14} />}
+                        {hasCastleDefense ? `Kuleye Vur (${myPlayer?.attack || 0} Güç)` : `${myPlayer?.attack || 0} Can Hasar Vur!`}
+                      </button>
+
+                      {/* Tower-specific attack options */}
+                      {hasCastleDefense && enemyBuildings.map((b, bIdx) => {
+                        const canDestroy = (myPlayer?.attack || 0) >= (b.defense || 3);
+                        return (
+                          <button
+                            key={b.id || bIdx}
+                            id={`quick-attack-tower-${selectedEnemy.id}-${b.id || bIdx}`}
+                            onClick={() => handleAttackTarget(selectedEnemy.id, b.id)}
+                            disabled={!myPlayer || myPlayer.attack <= 0}
+                            className={`text-xs font-bold px-2.5 py-1.5 rounded-xl border transition-all flex items-center gap-1.5 ${
+                              canDestroy
+                                ? 'bg-rose-500/20 text-rose-300 border-rose-400/50 hover:bg-rose-500 hover:text-white cursor-pointer'
+                                : 'bg-neutral-900 text-neutral-400 border-white/5 opacity-60 cursor-not-allowed'
+                            }`}
+                            title={`${b.name} (${b.defense || 3} Can)`}
+                            aria-label={`${selectedEnemy.displayName}'in ${b.name} kulesine saldır (${b.defense || 3} Can). ${canDestroy ? 'Yıkılabilir' : 'Yetersiz saldırı gücü'}`}
+                          >
+                            <span>🏰 {b.name} ({b.defense || 3} Can)</span>
+                            {canDestroy ? (
+                              <span className="bg-rose-600 text-white text-[9px] px-1.5 py-0.2 rounded font-black uppercase">Yık!</span>
+                            ) : (
+                              <span className="text-neutral-500 text-[9px]">({b.defense || 3} Gerekir)</span>
+                            )}
+                          </button>
+                        );
+                      })}
+
+                      {/* Cannot attack notification / helper */}
+                      {(!myPlayer || myPlayer.attack <= 0 || (hasCastleDefense && !canAttackAnyTower)) && (
+                        <div className="flex items-center gap-2 text-xs text-amber-400/90 font-medium py-1">
+                          <span>⚠️ {myPlayer && myPlayer.attack > 0 ? 'Mevcut saldırı gücünüz kuleleri yıkmaya yetmiyor.' : 'Saldırı gücünüz kalmadı.'}</span>
+                          <button
+                            onClick={() => {
+                              setTurnStep('market');
+                              setMobileTab('market');
+                              triggerHaptic('light');
+                              soundEffects.playUiClick();
+                            }}
+                            className="underline font-bold hover:text-amber-300"
+                          >
+                            Pazar bölümüne geç →
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })()}
+            </div>
+          )}
+
+          {/* 3. STEP: Market Section (Aşama 3: Pazar Bölümü & Alışveriş) */}
+          <div className={`bg-neutral-900 border ${turnStep === 'market' ? 'border-amber-500/70 ring-2 ring-amber-500/20 shadow-amber-950/40' : 'border-white/10'} rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'market' ? 'hidden lg:block' : 'block'}`}>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <span className="w-6 h-6 rounded-full bg-amber-500/20 text-amber-400 border border-amber-500/40 text-xs font-black flex items-center justify-center">3</span>
+                <h3 className="text-xs font-black uppercase tracking-widest text-amber-400 flex items-center gap-2">
+                  <Coins size={16} aria-hidden="true" /> Krallık Pazarı ({myPlayer?.gold || 0} Altınınız Var)
+                </h3>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  onClick={announceMarketSummary}
+                  className="text-[11px] font-bold text-amber-400 hover:underline mr-2"
+                >
+                  Pazarı Seslendir
+                </button>
+                {/* Turu Bitir Button right next to market shopping */}
+                {isMyTurn && (
+                  <button
+                    onClick={handleEndTurn}
+                    className="px-4 py-1.5 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-black rounded-xl flex items-center gap-1.5 shadow-md shadow-emerald-950/50 active:scale-95 transition-all"
+                    aria-label="Alışverişi tamamla ve Turu Bitir"
+                  >
+                    <CheckCircle size={14} /> Alışverişi Tamamla & Turu Bitir
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3" role="region" aria-label="Pazardaki Kartlar">
@@ -1561,204 +2282,9 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
             </div>
           </div>
 
-          {/* Player Active Stats Bar */}
-          {myPlayer && (
-            <div className="bg-neutral-900 border-2 border-purple-500/30 rounded-3xl p-4 sm:p-5 flex flex-wrap items-center justify-between gap-4 shadow-xl">
-              <div className="flex items-center gap-4">
-                {/* HP */}
-                <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-400 flex items-center justify-center border border-rose-500/30 font-black">
-                    <Heart size={20} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Can Puanı</p>
-                    <p className="text-xl font-black text-rose-400">{myPlayer.hp} / 50</p>
-                  </div>
-                </div>
-
-                {/* Gold */}
-                <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center border border-amber-500/30 font-black">
-                    <Coins size={20} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Mevcut Altın</p>
-                    <p className="text-xl font-black text-amber-400">{myPlayer.gold}</p>
-                  </div>
-                </div>
-
-                {/* Attack */}
-                <div className="flex items-center gap-2">
-                  <div className="w-10 h-10 rounded-2xl bg-rose-500/20 text-rose-300 flex items-center justify-center border border-rose-500/30 font-black">
-                    <Swords size={20} />
-                  </div>
-                  <div>
-                    <p className="text-[10px] uppercase font-black tracking-wider text-neutral-400">Saldırı Gücü</p>
-                    <p className="text-xl font-black text-rose-300">{myPlayer.attack}</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Attack Controls */}
-              {isMyTurn && livingEnemies.length > 0 && (() => {
-                const selectedEnemy = livingEnemies.find(e => e.id === selectedTargetPlayerId) || livingEnemies[0];
-                const enemyBuildings = selectedEnemy?.buildings || [];
-                const hasCastleDefense = enemyBuildings.length > 0;
-
-                return (
-                  <div className="flex flex-wrap items-center gap-2 bg-neutral-950 p-2.5 rounded-2xl border border-rose-500/30">
-                    <div className="flex items-center gap-1.5">
-                      <label htmlFor="select-attack-target" className="text-xs font-bold text-rose-400">Hedef:</label>
-                      <select
-                        id="select-attack-target"
-                        value={selectedTargetPlayerId || selectedEnemy?.id || ''}
-                        onChange={(e) => setSelectedTargetPlayerId(e.target.value)}
-                        disabled={myPlayer.attack <= 0}
-                        className="bg-neutral-900 text-xs font-bold text-white px-2 py-1 rounded-lg border border-white/10 outline-none focus:ring-2 focus:ring-rose-400 disabled:opacity-50"
-                        aria-label="Saldırılacak Rakip Seçin"
-                      >
-                        {livingEnemies.map(e => (
-                          <option key={e.id} value={e.id}>
-                            {e.displayName} ({e.hp} Can{e.buildings.length > 0 ? `, 🛡️ ${e.buildings.length} Kule` : ', ⚔️ Savunmasız'})
-                          </option>
-                        ))}
-                      </select>
-                    </div>
-
-                    {hasCastleDefense ? (
-                      <span className="text-[10px] bg-cyan-500/20 text-cyan-300 font-bold px-2 py-0.5 rounded-md border border-cyan-500/30">
-                        🛡️ {enemyBuildings.length} Kule Koruyor
-                      </span>
-                    ) : (
-                      <span className="text-[10px] bg-rose-500/20 text-rose-300 font-bold px-2 py-0.5 rounded-md border border-rose-500/30">
-                        ⚔️ Savunmasız (Doğrudan Hasar)
-                      </span>
-                    )}
-
-                    <button
-                      id="btn-attack-target"
-                      onClick={() => selectedEnemy && handleAttackTarget(selectedEnemy.id)}
-                      disabled={myPlayer.attack <= 0}
-                      className="px-3 py-1.5 bg-rose-600 hover:bg-rose-500 disabled:opacity-40 disabled:cursor-not-allowed text-white rounded-lg font-black text-xs uppercase flex items-center gap-1 shadow-md shadow-rose-900/40 focus:ring-2 focus:ring-rose-400 focus:outline-none"
-                      aria-label={
-                        myPlayer.attack > 0
-                          ? hasCastleDefense
-                            ? `${selectedEnemy.displayName}'in Kulesine ${myPlayer.attack} Saldırı Yap`
-                            : `${selectedEnemy.displayName}'e ${myPlayer.attack} Hasar Vur`
-                          : 'Saldırı gücünüz bulunmuyor'
-                      }
-                    >
-                      {hasCastleDefense ? <Building size={13} /> : <Swords size={13} />}
-                      {hasCastleDefense ? `Kuleye Vur (${myPlayer.attack})` : `${myPlayer.attack} Can Vur!`}
-                    </button>
-
-                    {/* Quick per-tower attack buttons */}
-                    {hasCastleDefense && enemyBuildings.map((b, bIdx) => {
-                      const canDestroy = myPlayer.attack >= (b.defense || 3);
-                      return (
-                        <button
-                          key={b.id || bIdx}
-                          id={`quick-attack-tower-${selectedEnemy.id}-${b.id || bIdx}`}
-                          onClick={() => handleAttackTarget(selectedEnemy.id, b.id)}
-                          disabled={myPlayer.attack <= 0}
-                          className={`text-[10px] font-bold px-2 py-1 rounded-md border transition-all flex items-center gap-1 ${
-                            canDestroy
-                              ? 'bg-rose-500/20 text-rose-300 border-rose-400/50 hover:bg-rose-500 hover:text-white cursor-pointer'
-                              : 'bg-neutral-900 text-neutral-400 border-white/5 opacity-60 cursor-not-allowed'
-                          }`}
-                          title={`${b.name} (${b.defense || 3} Can)`}
-                          aria-label={`${selectedEnemy.displayName}'in ${b.name} kulesine saldır (${b.defense || 3} Can). ${canDestroy ? 'Yıkılabilir' : 'Yetersiz saldırı'}`}
-                        >
-                          <span>🏰 {b.name} ({b.defense || 3} Can)</span>
-                          {canDestroy && <span className="bg-rose-600 text-white text-[8px] px-1 rounded">Yık</span>}
-                        </button>
-                      );
-                    })}
-                  </div>
-                );
-              })()}
-            </div>
-          )}
-
-          {/* Player Hand Cards (Eldeki Kartlar) */}
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl" role="region" aria-label="Elinizdeki Kartlar Bölümü">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-black uppercase tracking-widest text-purple-400 flex items-center gap-2">
-                <Layers size={16} /> Elinizdeki Kartlar ({myPlayer?.hand?.length || 0} Kart)
-              </h3>
-              <p className="text-xs text-neutral-400">
-                Oynamak için <kbd className="px-1.5 py-0.5 bg-neutral-800 rounded text-emerald-400">Boşluk</kbd> veya tıkla
-              </p>
-            </div>
-
-            {myPlayer?.hand && myPlayer.hand.length > 0 ? (
-              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-3" role="group" aria-label="Kart Listesi">
-                {myPlayer.hand.map((card, idx) => {
-                  const theme = FACTION_THEMES[card.faction] || FACTION_THEMES.tarafsiz;
-
-                  const cardDescription = [
-                    `${card.name}`,
-                    card.kind === 'yapi' ? 'Kule Savunma Yapısı' : 'Birlik veya Büyü Kartı',
-                    card.description,
-                    card.gold > 0 ? `+${card.gold} Altın` : '',
-                    card.attack > 0 ? `+${card.attack} Saldırı` : '',
-                    card.heal > 0 ? `+${card.heal} Can` : '',
-                    `(Kart ${idx + 1} / ${myPlayer.hand.length})`
-                  ].filter(Boolean).join('. ');
-
-                  return (
-                    <button
-                      key={card.id || `card-${idx}-${card.name}`}
-                      id={`hand-card-${idx}`}
-                      onClick={() => handlePlayCard(idx)}
-                      onKeyDown={(e) => handleHandKeyDown(e, idx)}
-                      onFocus={() => setFocusedHandIdx(idx)}
-                      tabIndex={0}
-                      disabled={!isMyTurn}
-                      aria-label={cardDescription}
-                      aria-posinset={idx + 1}
-                      aria-setsize={myPlayer.hand.length}
-                      className={`p-3.5 rounded-2xl border text-left flex flex-col justify-between transition-all relative ${
-                        theme.bg
-                      } ${
-                        isMyTurn 
-                          ? 'border-purple-400/50 hover:border-purple-400 hover:scale-105 cursor-pointer shadow-lg shadow-purple-500/10 focus:ring-4 focus:ring-purple-400 focus:outline-none ring-offset-2 ring-offset-neutral-900' 
-                          : 'border-white/10 opacity-75 cursor-default'
-                      }`}
-                    >
-                      <div>
-                        <div className="flex items-center justify-between text-xs mb-1.5">
-                          <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded ${theme.badge}`}>
-                            {theme.label}
-                          </span>
-                          <span className="text-[10px] font-black text-neutral-400 uppercase">
-                            {card.kind}
-                          </span>
-                        </div>
-                        <p className="font-black text-sm text-white leading-tight mb-1">{card.name}</p>
-                        <p className="text-[11px] text-neutral-300 line-clamp-3 leading-snug">{card.description}</p>
-                      </div>
-
-                      <div className="mt-3 pt-2 border-t border-white/10 flex items-center justify-between text-[11px] font-black">
-                        {card.gold > 0 && <span className="text-amber-400">+{card.gold} Altın</span>}
-                        {card.attack > 0 && <span className="text-rose-400">+{card.attack} Hasar</span>}
-                        {card.heal > 0 && <span className="text-emerald-400">+{card.heal} Can</span>}
-                        {card.kind === 'yapi' && <span className="text-cyan-400 font-bold">🛡️ Kule</span>}
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="p-6 bg-neutral-950/60 rounded-2xl border border-white/5 text-center text-xs text-neutral-500" tabIndex={0} role="status">
-                Elinizde kart kalmadı. Turunuzu bitirdiğinizde destenizden 5 yeni kart çekilecektir.
-              </div>
-            )}
-          </div>
-
           {/* Active Player Buildings / Outposts in Play */}
           {myPlayer && myPlayer.buildings.length > 0 && (
-            <div className="bg-neutral-900 border border-cyan-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
+            <div className={`bg-neutral-900 border border-cyan-500/30 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'hand' ? 'hidden lg:block' : 'block'}`}>
               <h3 className="text-xs font-black uppercase tracking-widest text-cyan-400 flex items-center gap-2">
                 <Building size={16} /> Aktif Kuleleriniz & Savunma Yapılarınız ({myPlayer.buildings.length})
               </h3>
@@ -1785,10 +2311,10 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
         </section>
 
         {/* Right 4 Cols: Enemy Kingdoms & Live Battle Log */}
-        <section className="lg:col-span-4 space-y-6" aria-label="Düşman Krallıklar ve Savaş Günlüğü">
+        <section className={`lg:col-span-4 space-y-4 lg:space-y-6 ${mobileTab !== 'battle' && mobileTab !== 'logs' ? 'hidden lg:block' : ''}`} aria-label="Düşman Krallıklar ve Savaş Günlüğü">
           
           {/* Enemy Kingdoms / Lobby Players List */}
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
+          <div className={`bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'battle' ? 'hidden lg:block' : 'block'}`}>
             <div className="flex items-center justify-between">
               <h3 className="text-xs font-black uppercase tracking-widest text-neutral-400 flex items-center gap-2">
                 <Swords size={16} /> {(!state || state.phase === 'waiting') ? `Masadaki Oyuncular ve Botlar (${getPlayerList().length})` : `Rakipler (${livingEnemies.length} Canlı)`}
@@ -1806,38 +2332,66 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
 
             {(!state || state.phase === 'waiting') ? (
               <div className="space-y-2">
-                {getPlayerList().map((p) => (
-                  <div
-                    key={p.id}
-                    className="flex items-center justify-between p-3 bg-neutral-950/60 rounded-2xl border border-white/5"
-                  >
-                    <div className="flex items-center gap-2.5">
-                      <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold border ${
-                        p.isBot ? 'bg-indigo-600/20 text-indigo-400 border-indigo-500/30' : 'bg-neutral-800 text-neutral-300 border-white/10'
-                      }`}>
-                        {p.isBot ? <BotIcon size={16} /> : <UserIcon size={16} />}
+                {getPlayerList().map((p) => {
+                  const friendStatus = getFriendStatus(p.id);
+                  return (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between p-3 bg-neutral-950/60 rounded-2xl border border-white/5"
+                    >
+                      <div className="flex items-center gap-2.5">
+                        <div className={`w-8 h-8 rounded-xl flex items-center justify-center font-bold border ${
+                          p.isBot ? 'bg-indigo-600/20 text-indigo-400 border-indigo-500/30' : 'bg-neutral-800 text-neutral-300 border-white/10'
+                        }`}>
+                          {p.isBot ? <BotIcon size={16} /> : <UserIcon size={16} />}
+                        </div>
+                        <div>
+                          <p className="font-bold text-sm text-white flex items-center gap-1.5">
+                            {p.displayName}
+                            {p.id === user.uid && <span className="text-[10px] bg-white/10 px-1.5 py-0.5 rounded text-neutral-300">Siz</span>}
+                          </p>
+                          <p className="text-[11px] text-neutral-500">{p.isBot ? 'Yapay Zeka Bot' : 'Oyuncu'}</p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="font-bold text-sm text-white flex items-center gap-1.5">
-                          {p.displayName}
-                          {p.id === user.uid && <span className="text-[10px] bg-white/10 px-1.5 py-0.5 rounded text-neutral-300">Siz</span>}
-                        </p>
-                        <p className="text-[11px] text-neutral-500">{p.isBot ? 'Yapay Zeka Bot' : 'Oyuncu'}</p>
+
+                      <div className="flex items-center gap-1.5">
+                        {!p.isBot && p.id !== user.uid && (
+                          <div>
+                            {friendStatus === 'accepted' ? (
+                              <span className="text-[10px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-2 py-0.5 rounded-lg flex items-center gap-1">
+                                <Check size={11} /> Arkadaş
+                              </span>
+                            ) : friendStatus === 'pending' ? (
+                              <span className="text-[10px] font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded-lg">
+                                ⏳ İstek İletildi
+                              </span>
+                            ) : (
+                              <button
+                                onClick={() => handleSendFriendRequest(p.id, p.displayName)}
+                                className="px-2 py-1 bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-xl text-[11px] font-bold flex items-center gap-1 transition-all active:scale-95"
+                                title="Arkadaş Ekle"
+                                aria-label={`${p.displayName} kullanıcısını arkadaş ekle`}
+                              >
+                                <UserPlus size={12} /> + Arkadaş
+                              </button>
+                            )}
+                          </div>
+                        )}
+
+                        {isHost && p.isBot && (
+                          <button
+                            onClick={() => handleRemoveBot(p.id)}
+                            className="p-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
+                            title="Botu Çıkar"
+                            aria-label={`${p.displayName} botunu çıkar`}
+                          >
+                            <UserMinus size={15} />
+                          </button>
+                        )}
                       </div>
                     </div>
-
-                    {isHost && p.isBot && (
-                      <button
-                        onClick={() => handleRemoveBot(p.id)}
-                        className="p-1.5 text-rose-400 hover:bg-rose-500/10 rounded-lg transition-colors"
-                        title="Botu Çıkar"
-                        aria-label={`${p.displayName} botunu çıkar`}
-                      >
-                        <UserMinus size={15} />
-                      </button>
-                    )}
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             ) : (
               <div className="space-y-3">
@@ -1846,6 +2400,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                   .map((p: KingdomPlayerState) => {
                     const isCurrentActive = state?.activePlayerId === p.id;
                     const isEliminated = p.isEliminated || p.hp <= 0;
+                    const friendStatus = getFriendStatus(p.id);
 
                     return (
                       <div
@@ -1879,10 +2434,38 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                             </div>
                           </div>
 
-                          <div className="text-right">
-                            <p className={`font-black text-sm ${isEliminated ? 'text-neutral-500 line-through' : 'text-rose-400'}`}>
-                              ❤️ {p.hp} HP
-                            </p>
+                          <div className="flex items-center gap-2">
+                            {!p.isBot && p.id !== user.uid && (
+                              <div>
+                                {friendStatus === 'accepted' ? (
+                                  <span className="text-[9px] font-bold text-emerald-400 bg-emerald-500/15 border border-emerald-500/30 px-1.5 py-0.5 rounded-md flex items-center gap-0.5">
+                                    <Check size={10} /> Arkadaş
+                                  </span>
+                                ) : friendStatus === 'pending' ? (
+                                  <span className="text-[9px] font-bold text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded-md">
+                                    ⏳ İstek
+                                  </span>
+                                ) : (
+                                  <button
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSendFriendRequest(p.id, p.displayName);
+                                    }}
+                                    className="px-2 py-0.5 bg-emerald-600/30 hover:bg-emerald-600 text-emerald-300 hover:text-white border border-emerald-500/40 rounded-lg text-[10px] font-bold flex items-center gap-1 transition-all active:scale-95"
+                                    title="Arkadaş Ekle"
+                                    aria-label={`${p.displayName} kullanıcısını arkadaş ekle`}
+                                  >
+                                    <UserPlus size={10} /> + Arkadaş
+                                  </button>
+                                )}
+                              </div>
+                            )}
+
+                            <div className="text-right">
+                              <p className={`font-black text-sm ${isEliminated ? 'text-neutral-500 line-through' : 'text-rose-400'}`}>
+                                ❤️ {p.hp} HP
+                              </p>
+                            </div>
                           </div>
                         </div>
 
@@ -1916,6 +2499,39 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
                             </div>
                           </div>
                         )}
+
+                        {/* Direct Attack Rival Action Button */}
+                        {!isEliminated && isMyTurn && (
+                          <div className="mt-2.5 pt-2 border-t border-white/10">
+                            <button
+                              id={`btn-attack-enemy-card-${p.id}`}
+                              onClick={() => handleAttackTarget(p.id)}
+                              disabled={!myPlayer || myPlayer.attack <= 0}
+                              className={`w-full py-2 px-3 rounded-xl font-black text-xs flex items-center justify-center gap-1.5 transition-all active:scale-95 shadow-md ${
+                                myPlayer && myPlayer.attack > 0
+                                  ? 'bg-gradient-to-r from-rose-600 to-red-600 hover:from-rose-500 hover:to-red-500 text-white shadow-rose-950/50 cursor-pointer focus:ring-2 focus:ring-rose-400 focus:outline-none'
+                                  : 'bg-neutral-800/80 text-neutral-400 opacity-60 cursor-not-allowed border border-white/5'
+                              }`}
+                              aria-label={`${p.displayName} hedefine saldır. ${myPlayer && myPlayer.attack > 0 ? `${myPlayer.attack} Saldırı Gücü Kullan` : 'Saldırı gücünüz bulunmuyor'}`}
+                            >
+                              <Swords size={14} className={myPlayer && myPlayer.attack > 0 ? 'animate-pulse' : ''} />
+                              <span>
+                                {myPlayer && myPlayer.attack > 0
+                                  ? p.buildings.length > 0
+                                    ? `Rakibe Saldır (${myPlayer.attack} Güç)`
+                                    : `${p.displayName}'e Saldır (${myPlayer.attack} Hasar Vur!)`
+                                  : 'Saldırı Gücü Yok (0 ⚔️)'}
+                              </span>
+                            </button>
+                          </div>
+                        )}
+
+                        {!isEliminated && !isMyTurn && (
+                          <div className="mt-2 pt-1.5 border-t border-white/5 text-[10px] text-neutral-500 flex items-center justify-between">
+                            <span>Sıra rakipte</span>
+                            <span>{p.buildings.length > 0 ? `🛡️ ${p.buildings.length} Kule Koruyor` : '⚔️ Savunmasız'}</span>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1924,7 +2540,7 @@ export const KingdomBattleGame: React.FC<KingdomBattleGameProps> = ({ room, user
           </div>
 
           {/* Battle Logs */}
-          <div className="bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl">
+          <div className={`bg-neutral-900 border border-white/10 rounded-3xl p-4 sm:p-5 space-y-3 shadow-xl ${mobileTab !== 'logs' ? 'hidden lg:block' : 'block'}`}>
             <h3 className="text-xs font-black uppercase tracking-widest text-neutral-400 flex items-center gap-2">
               <Sparkles size={16} aria-hidden="true" /> Canlı Savaş Günlüğü
             </h3>
